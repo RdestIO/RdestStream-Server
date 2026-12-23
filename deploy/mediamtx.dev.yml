@@ -1,0 +1,76 @@
+# MediaMTX configuration for compose.dev.yaml (bluenviron/mediamtx:1.22.1).
+# Keys not listed here keep the image defaults.
+
+# All authentication decisions are delegated to the server.
+authMethod: http
+authHTTPAddress: http://server:8080/api/v1/mediamtx/auth
+# No exclusions: requests to the control API (:9997), the playback server
+# (:9996), metrics and pprof go to the hook too, which accepts only the
+# server's own credential for them. Another container on the compose
+# network gets 401.
+authHTTPExclude: []
+
+# Internal API, used for verification/ops. Not published to the host.
+api: yes
+apiAddress: :9997
+
+# Playback server for recorded segments. Internal only (not published in
+# compose) — the server proxies listing and media.
+playback: yes
+playbackAddress: :9996
+
+# Protocols.
+# Media-over-QUIC (added in MediaMTX 1.19.0, default on, listener :8892) is
+# unused by this project — disabled to avoid an extra listener and its
+# self-signed-cert warning on startup.
+moq: no
+
+# Plain RTSP only (no certificate in the dev stack).
+rtsp: yes
+rtspAddress: :8554
+
+# RTMP ingest (IP cameras that can push RTMP). Plain TCP :1935.
+rtmp: yes
+rtmpAddress: :1935
+# SRT ingest (lowest-latency push for cameras that support it). UDP :8890.
+# Publish with streamid=publish:<path>:<user>:<pass>.
+srt: yes
+srtAddress: :8890
+# HLS is off: no client of this server uses it, and its sessions would
+# escape the kick that ends restream readers after a key change.
+hls: no
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+# ICE-over-TCP fallback for networks that block UDP (also helps constrained
+# test environments). Must be published in compose (8189/tcp).
+webrtcLocalTCPAddress: :8189
+# Hosts advertised as ICE candidates in addition to the container's own IPs.
+# 127.0.0.1 makes browser WHEP playback work from the Docker host. For
+# phones or other machines on the LAN, add this machine's LAN address and
+# publish the ports on it instead of 127.0.0.1 in compose.dev.yaml:
+#webrtcAdditionalHosts: [127.0.0.1, <LAN address of this machine>]
+webrtcAdditionalHosts: [127.0.0.1]
+
+# Recording defaults. Recording itself stays OFF here; the server enables it
+# per path through the control API (POST /v3/config/paths/add/<path>
+# {"record": true}) for streams with record_enabled, and re-applies that
+# state on startup (API changes are in-memory only). Explicit paths added via
+# the API inherit these defaults.
+pathDefaults:
+  # Auto-reconnect depends on this: when the phone republishes after a network
+  # outage, the new publisher must replace the stale (zombie) one instead of
+  # being rejected. "yes" is the MediaMTX default; written explicitly so a future
+  # change of that default cannot silently break the reconnect path.
+  overridePublisher: yes
+  record: no
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 1h
+  # Retention: 30 days.
+  recordDeleteAfter: 720h
+
+paths:
+  all_others:

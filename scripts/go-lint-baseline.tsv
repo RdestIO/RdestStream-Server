@@ -1,0 +1,55 @@
+gosec	G104	internal/api/recordings.go	Errors unhandled	draining a response body before Close; its error changes nothing
+gosec	G104	internal/api/uploads.go	Errors unhandled	Close of a file on an error path or of a file only read; the error that ends the path is reported
+gosec	G104	internal/api/uploads.go	Errors unhandled	Close of a file on an error path or of a file only read; the error that ends the path is reported
+gosec	G104	internal/api/uploads.go	Errors unhandled	Close of a file on an error path or of a file only read; the error that ends the path is reported
+gosec	G104	internal/recmux/layout.go	Errors unhandled	Close of a file on an error path or of a file only read; the error that ends the path is reported
+gosec	G104	internal/recmux/pieces.go	Errors unhandled	Close of a file on an error path or of a file only read; the error that ends the path is reported
+gosec	G115	internal/api/apkversion.go	integer overflow conversion uint32 -> int32	versionCode of the operator-supplied APK, a 32-bit value Android itself stores as int
+gosec	G115	internal/api/diskusage_linux.go	integer overflow conversion uint64 -> int64	statfs block count times block size of a real file system, far below 2^63
+gosec	G115	internal/api/diskusage_linux.go	integer overflow conversion uint64 -> int64	statfs block count times block size of a real file system, far below 2^63
+gosec	G115	internal/api/sessions.go	integer overflow conversion int -> int32	count of in-memory pending rows, bounded far below 2^31
+gosec	G115	internal/mp4probe/probe.go	integer overflow conversion int64 -> uint64	bounds-checked: the duration against math.MaxInt64 before the conversion, the file size is a non-negative Seek result
+gosec	G115	internal/mp4probe/probe.go	integer overflow conversion uint64 -> int64	bounds-checked: the duration against math.MaxInt64 before the conversion, the file size is a non-negative Seek result
+gosec	G115	internal/mp4probe/probe.go	integer overflow conversion uint64 -> int64	bounds-checked: the duration against math.MaxInt64 before the conversion, the file size is a non-negative Seek result
+gosec	G115	internal/recmux/fileinfo.go	integer overflow conversion int64 -> uint64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/fileinfo.go	integer overflow conversion uint64 -> int64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/fileinfo.go	integer overflow conversion uint64 -> int64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/layout.go	integer overflow conversion int -> uint32	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/layout.go	integer overflow conversion uint64 -> int64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/layout.go	integer overflow conversion uint64 -> int64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/layout.go	integer overflow conversion uint64 -> int64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/mux.go	integer overflow conversion int32 -> uint64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/mux.go	integer overflow conversion int64 -> uint32	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/mux.go	integer overflow conversion uint64 -> int64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/mux.go	integer overflow conversion uint64 -> int64	pre-existing, not yet reviewed: MP4 box arithmetic over MediaMTX recordings
+gosec	G115	internal/recmux/recmuxtest/fixtures.go	integer overflow conversion int -> byte	test fixture generator (package recmuxtest), used by tests only
+gosec	G115	internal/recmux/recmuxtest/fixtures.go	integer overflow conversion int -> byte	test fixture generator (package recmuxtest), used by tests only
+gosec	G115	internal/recmux/recmuxtest/fixtures.go	integer overflow conversion int -> uint32	test fixture generator (package recmuxtest), used by tests only
+gosec	G115	internal/recmux/recmuxtest/fixtures.go	integer overflow conversion int -> uint64	test fixture generator (package recmuxtest), used by tests only
+gosec	G115	internal/recmux/recmuxtest/fixtures.go	integer overflow conversion int64 -> uint64	test fixture generator (package recmuxtest), used by tests only
+gosec	G204	internal/api/stats.go	Subprocess launched with variable	fixed program (ffmpeg/ffprobe), arguments without a shell; the URL is MEDIAMTX_RTSP_URL + a server-generated stream path
+gosec	G204	internal/api/thumbs.go	Subprocess launched with variable	fixed program (ffmpeg/ffprobe), arguments without a shell; the URL is MEDIAMTX_RTSP_URL + a server-generated stream path
+gosec	G301	internal/recmux/recmuxtest/fixtures.go	Expect directory permissions to be 0750 or less	test fixture generator (package recmuxtest), used by tests only
+gosec	G302	internal/api/uploads.go	Expect file permissions to be 0600 or less	uploaded recording created 0640 in the uploads volume; no other user runs in the container
+gosec	G304	internal/api/apkhash.go	Potential file inclusion via variable	APK_PATH and the changelog.json next to it: operator configuration
+gosec	G304	internal/api/changelog.go	Potential file inclusion via variable	APK_PATH and the changelog.json next to it: operator configuration
+gosec	G304	internal/api/recordings_app.go	Potential file inclusion via variable	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G304	internal/api/uploads.go	Potential file inclusion via variable	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G304	internal/config/bootstrapfile.go	Potential file inclusion via variable	BOOTSTRAP_FILE: operator configuration
+gosec	G304	internal/recmux/fileinfo.go	Potential file inclusion via variable	a recording file the server listed in the recordings volume
+gosec	G304	internal/recmux/layout.go	Potential file inclusion via variable	a recording file the server listed in the recordings volume
+gosec	G304	internal/recmux/pieces.go	Potential file inclusion via variable	a recording file the server listed in the recordings volume
+gosec	G306	internal/recmux/recmuxtest/fixtures.go	Expect WriteFile permissions to be 0600 or less	test fixture generator (package recmuxtest), used by tests only
+gosec	G703	internal/api/recordings_app.go	Path traversal via taint analysis: os.Open	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G703	internal/api/recordings_app.go	Path traversal via taint analysis: os.Stat	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G703	internal/api/uploads.go	Path traversal via taint analysis: os.OpenFile	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G703	internal/api/uploads.go	Path traversal via taint analysis: os.Rename	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G703	internal/api/uploads.go	Path traversal via taint analysis: os.Rename	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G703	internal/api/uploads.go	Path traversal via taint analysis: os.Stat	path = UPLOADS_DIR/<stream ID>/<upload ID>.mp4[.part]; both IDs are UUIDs from the database
+gosec	G704	internal/api/recordings.go	SSRF via taint analysis: (*net/http.Client).Do	URL = MEDIAMTX_PLAYBACK_URL (operator configuration) + query-escaped stream path, start and duration
+gosec	G704	internal/api/recordings.go	SSRF via taint analysis: net/http.NewRequestWithContext	URL = MEDIAMTX_PLAYBACK_URL (operator configuration) + query-escaped stream path, start and duration
+gosec	G704	internal/api/stats.go	SSRF via taint analysis: (*net/http.Client).Do	URL = MEDIAMTX_API_URL (operator configuration) + a stream path the server generated (auth.NewStreamPath)
+gosec	G704	internal/api/stats.go	SSRF via taint analysis: net/http.NewRequestWithContext	URL = MEDIAMTX_API_URL (operator configuration) + a stream path the server generated (auth.NewStreamPath)
+staticcheck	SA1019	internal/recmux/params_test.go	(github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio.AudioSpecificConfig).ChannelCount is deprecated: replaced by ChannelConfig	test code; ChannelCount is what the fixtures exercise until mediacommon drops it
+staticcheck	SA1019	internal/recmux/recmuxtest/fixtures.go	(github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio.AudioSpecificConfig).ChannelCount is deprecated: replaced by ChannelConfig	test fixture generator (package recmuxtest), used by tests only
+staticcheck	SA4000	internal/api/security_test.go	identical expressions on the left and right side of the '||' operator	test code; call() has side effects, the two calls are the two requests

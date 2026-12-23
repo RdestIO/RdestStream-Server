@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # go vet, gofmt, go test against compose.yaml's Postgres, govulncheck.
+      - name: Go checks
+        run: sh scripts/ci/go.sh
+
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # npm ci, the panel's tests, its production build, npm audit --omit=dev.
+      - name: Panel checks
+        run: sh scripts/ci/web.sh
+
+  # go-lint (staticcheck, gosec), shellcheck, hadolint, actionlint, zizmor,
+  # compose-check; the linter images are pinned in the script.
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Static checks
+        run: sh scripts/ci/lint.sh
+
+  notices:
+    name: Third-party notices
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: THIRD-PARTY-NOTICES.md is current
+        run: sh scripts/third-party-notices.sh --check
+
+  dco:
+    name: DCO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      # sh is dash on Ubuntu, the shell the check runs under below.
+      - name: DCO check self-test
+        run: sh scripts/dco-check-test.sh
+      # Bots exempt from sign-off, matched on the login that opened the pull
+      # request, never on commit authors, which anyone can set.
+      - name: Signed-off-by on every commit
+        if: github.event_name == 'pull_request' && !contains(fromJSON('["dependabot[bot]"]'), github.event.pull_request.user.login)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: sh scripts/dco-check.sh "$BASE_SHA" "$HEAD_SHA"
+
+  e2e:
+    name: End-to-end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Self-hosted stack end to end
+        env:
+          E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+          # Peak memory and processes per container, for the limits in
+          # compose.yaml.
+          E2E_MEMORY_REPORT: '1'
+        run: sh scripts/e2e-selfhost.sh
+      - name: Upload redacted service logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs
+          path: ${{ runner.temp }}/e2e-logs
+          if-no-files-found: ignore
+          retention-days: 7

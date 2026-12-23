@@ -1,0 +1,49 @@
+# MediaMTX of the recording-join corpus (compose.yml): recording settings of
+# the repo's mediamtx.yml (fmp4, 1 s parts, 1 h segments), internal auth, RTSP
+# over TCP only, no host ports. Path spiked records the same stream as spikea
+# with 15 s segments, so its pieces span several files.
+logLevel: info
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+      - action: playback
+      - action: api
+api: yes
+apiAddress: :9997
+playback: yes
+playbackAddress: :9996
+rtsp: yes
+rtspTransports: [tcp]
+rtspAddress: :8554
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+moq: no
+
+pathDefaults:
+  overridePublisher: yes
+  record: no
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 1h
+  recordDeleteAfter: 720h
+
+paths:
+  spikea:
+    record: yes
+  spiked:
+    record: yes
+    recordSegmentDuration: 15s
+  spikeb:
+    record: yes
+  spikec:
+    record: yes
+  smoke:
+    record: yes

@@ -1,0 +1,143 @@
+name: Release image
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Release
+    # Who may run this job (required reviewers, allowed tags of the release
+    # environment) and who may push v* tags (tag protection rules) are
+    # repository settings; this file cannot express them.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: release
+    # One release at a time, so two runs cannot both pass the existence
+    # check below before either sets a tag.
+    concurrency:
+      group: release-image
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write # push the image, its source bundle and their tags to ghcr.io
+    env:
+      IMAGE: ghcr.io/rdestio/rdeststream-server
+      # Every build below and the source bundle use this list.
+      PLATFORMS: linux/amd64,linux/arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version from the tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          case $version in
+            '' | *[!A-Za-z0-9._-]*) echo "tag $GITHUB_REF_NAME does not give an image tag"; exit 1 ;;
+            *-sources) echo "tag $GITHUB_REF_NAME collides with the source image of ${version%-sources}"; exit 1 ;;
+          esac
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      # arm64 is built under QEMU emulation.
+      - name: Builder
+        run: |
+          docker run --rm --privileged tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+          docker buildx create --name release --driver docker-container --use \
+            --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      # A published version is never rebuilt or retagged: its image and its
+      # source keep what they were released with. The run goes on only when
+      # the registry's API answers "no such tag" for both tags (or, on the
+      # first release, "no such repository"); any other answer stops it. A
+      # re-run after a failure that pushed :<version>-sources stops here
+      # until that version is deleted.
+      - name: Refuse a published version
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: sh scripts/image-tags-absent.sh --first "$IMAGE:$VERSION" "$IMAGE:$VERSION-sources"
+      # Pushed by digest only: the version tag is set once the source bundle
+      # is published, so no tagged image exists without its source.
+      # LICENSE_GATE=strict fails the build on a licence finding of
+      # scripts/image-licenses.sh; SOURCE_IMAGE is named in /licenses.
+      - name: Build and push by digest
+        run: >-
+          docker buildx build --platform "$PLATFORMS"
+          --provenance=mode=max
+          --sbom=generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+          --build-arg LICENSE_GATE=strict
+          --build-arg "SOURCE_IMAGE=$IMAGE:$VERSION-sources"
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          --label "org.opencontainers.image.version=$VERSION"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --metadata-file "$RUNNER_TEMP/base.json"
+          --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" .
+      - name: Image digest
+        run: |
+          digest=$(sed -n 's/^ *"containerimage.digest": *"\(sha256:[0-9a-f]\{64\}\)".*/\1/p' "$RUNNER_TEMP/base.json")
+          [ -n "$digest" ] || { echo "no containerimage.digest in the build metadata"; exit 1; }
+          echo "BASE_DIGEST=$digest" >> "$GITHUB_ENV"
+      - name: Source bundle
+        run: sh scripts/image-sources.sh "$RUNNER_TEMP/sources" "$IMAGE@$BASE_DIGEST" "$PLATFORMS"
+      # The licence, notice and patent files of every package, extracted by
+      # the bundle step, go into the released image as one layer on top of
+      # the digest the bundle was built from.
+      - name: Add the package licence files to the image
+        run: |
+          printf 'FROM %s\nCOPY . /licenses/packages/\n' "$IMAGE@$BASE_DIGEST" > "$RUNNER_TEMP/notices.Dockerfile"
+          docker buildx build --platform "$PLATFORMS" \
+            --provenance=mode=max \
+            --sbom=generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430 \
+            --metadata-file "$RUNNER_TEMP/final.json" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+            -f "$RUNNER_TEMP/notices.Dockerfile" "$RUNNER_TEMP/sources/licenses"
+          digest=$(sed -n 's/^ *"containerimage.digest": *"\(sha256:[0-9a-f]\{64\}\)".*/\1/p' "$RUNNER_TEMP/final.json")
+          [ -n "$digest" ] || { echo "no containerimage.digest in the build metadata"; exit 1; }
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+      - name: Push source bundle
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sh scripts/image-tags-absent.sh "$IMAGE:$VERSION" "$IMAGE:$VERSION-sources"
+          printf 'FROM scratch\nCOPY . /sources/\n' > "$RUNNER_TEMP/sources.Dockerfile"
+          docker buildx build --platform "$PLATFORMS" --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.description=Corresponding source of the Alpine packages in $IMAGE:$VERSION ($DIGEST; package layers from $BASE_DIGEST)" \
+            -f "$RUNNER_TEMP/sources.Dockerfile" --tag "$IMAGE:$VERSION-sources" --push "$RUNNER_TEMP/sources"
+          echo "SOURCES_PUSHED=yes" >> "$GITHUB_ENV"
+      - name: Tag the image
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sh scripts/image-tags-absent.sh "$IMAGE:$VERSION"
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          echo "TAGGED=yes" >> "$GITHUB_ENV"
+      # What a failed or cancelled run leaves in the package: digests without
+      # a version tag and without published source, and possibly
+      # :<version>-sources. Deleting a package version goes through GitHub's
+      # packages REST API (in public preview for workflows) and, for a
+      # container package, needs this repository to hold the Admin role in
+      # the package's Actions access settings, which this file can neither
+      # set nor check. So the versions are listed for a maintainer to delete
+      # in the package settings before the tag is pushed again.
+      - name: Report what a failed release left
+        if: failure() || cancelled()
+        run: |
+          for d in "${BASE_DIGEST:-}" "${DIGEST:-}"; do
+            [ -n "$d" ] || continue
+            echo "::error::$IMAGE@$d was pushed without a version tag and has no published source: delete this package version."
+          done
+          if [ "${SOURCES_PUSHED:-}" = yes ] && [ "${TAGGED:-}" != yes ]; then
+            echo "::error::$IMAGE:$VERSION-sources was pushed but $IMAGE:$VERSION was not: delete the -sources version before pushing the tag again."
+          fi
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io

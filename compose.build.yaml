@@ -1,0 +1,12 @@
+# Overlay that builds the server image from this checkout instead of pulling
+# it; bootstrap and certsync run the same image:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+#   docker compose -f compose.dev.yaml -f compose.build.yaml up -d --build
+
+services:
+  server:
+    build: .
+  bootstrap:
+    build: .
+  certsync:
+    build: .

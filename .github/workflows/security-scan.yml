@@ -1,0 +1,119 @@
+name: Security scan
+
+# Known vulnerabilities that appear without a change to this repository: in
+# the Go modules, the npm packages, the server image (Alpine packages) and
+# the third-party images of compose.yaml.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  go:
+    name: Go vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: govulncheck
+        run: |
+          image=$(sed -n 's/^FROM \(--platform=[^ ]* \)\{0,1\}\(golang:[^ ]*\) AS build$/\2/p' Dockerfile)
+          test -n "$image"
+          docker run --rm -v "$PWD:/src:ro" -w /src -e GOFLAGS=-buildvcs=false "$image" \
+            go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # Every dependency, development ones included: they run in the image
+  # build, in CI and on contributors' machines.
+  npm:
+    name: npm audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: npm audit
+        run: |
+          image=$(sed -n 's/^FROM \(--platform=[^ ]* \)\{0,1\}\(node:[^ ]*\) AS webbuild$/\2/p' Dockerfile)
+          test -n "$image"
+          rc=0
+          for dir in web scripts/e2e; do
+            echo "== $dir"
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/$dir:/w:ro" -w /w "$image" npm audit || rc=1
+          done
+          exit "$rc"
+
+  # Fails on a HIGH or CRITICAL finding that has a fix: rebuilding picks up
+  # fixed Alpine packages (apk upgrade in the Dockerfile).
+  server-image:
+    name: Server image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          docker build -t rdeststream-server:scan .
+          docker save rdeststream-server:scan -o "$RUNNER_TEMP/image.tar"
+      - name: trivy
+        run: >-
+          docker run --rm -v "$RUNNER_TEMP:/in:ro" "$TRIVY_IMAGE" image --input /in/image.tar
+          --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+
+  # Fails on a HIGH or CRITICAL finding with a fix that .trivyignore.yaml
+  # does not list, or lists past its expired_at: the failed run is how a new
+  # finding reaches a maintainer. A listed finding goes once upstream
+  # publishes a fixed tag and the pin moves (Dependabot proposes that; for
+  # the Zitadel images, see dependabot.yml).
+  third-party-images:
+    name: Third-party images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: trivy
+        run: |
+          docker volume create trivy-cache
+          {
+            echo '| Image | HIGH/CRITICAL with a fix, not reviewed |'
+            echo '| --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          images=$(sh scripts/compose-check.sh --images)
+          test -n "$images"
+          failed=0
+          for image in $images; do
+            echo "== $image"
+            # Exit code 3: findings; any other non-zero: trivy failed.
+            rc=0
+            docker run --rm -v trivy-cache:/root/.cache -v "$PWD/.trivyignore.yaml:/ignore.yaml:ro" "$TRIVY_IMAGE" \
+              image --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+              --ignorefile /ignore.yaml --exit-code 3 --no-progress "$image" || rc=$?
+            case $rc in
+              0) echo "| \`$image\` | none |" >> "$GITHUB_STEP_SUMMARY" ;;
+              3)
+                echo "::error::$image: HIGH or CRITICAL vulnerabilities with a fix that .trivyignore.yaml does not list, or lists past its expired_at (see the log)"
+                echo "| \`$image\` | yes, see the log |" >> "$GITHUB_STEP_SUMMARY"
+                failed=1 ;;
+              *)
+                echo "::error::$image: the scan failed (exit $rc)"
+                echo "| \`$image\` | scan failed |" >> "$GITHUB_STEP_SUMMARY"
+                failed=1 ;;
+            esac
+          done
+          exit "$failed"

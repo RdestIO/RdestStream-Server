@@ -1,0 +1,24 @@
+# Isolated MediaMTX 1.22.1 and an ffmpeg publisher for the recording-join
+# corpus (internal/recmux/corpus_test.go). No host ports.
+#   docker compose -f scripts/recjoin-corpus/compose.yml up -d
+#   docker compose -f scripts/recjoin-corpus/compose.yml exec pub /gen/sets.sh a   # also b, c
+#   scripts/recjoin-corpus/collect.sh a out/recjoin-corpus/a                      # also b, c, d
+#   docker compose -f scripts/recjoin-corpus/compose.yml down -v
+name: recjoincorpus
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+      - recordings:/recordings
+  pub:
+    image: linuxserver/ffmpeg:7.1.1@sha256:aea59a11c54291ac456bb2d67000445e5a8994f70bc3d96cdc29f022fbbf89fb
+    init: true # reaps the orphaned ffmpeg processes; without it stop() waits on zombies
+    entrypoint: ["sleep", "infinity"]
+    volumes:
+      - ./:/gen:ro
+      - publogs:/logs
+    depends_on: [mediamtx]
+volumes:
+  recordings:
+  publogs:

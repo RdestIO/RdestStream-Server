@@ -1,0 +1,86 @@
+# Overlay: try the stack on one machine without public DNS. Certificates come
+# from Caddy's internal CA instead of a public ACME CA. Not for production.
+#
+#   COMPOSE_FILE=compose.yaml:compose.build.yaml:compose.local.yaml
+#
+# The domains must still resolve to this machine (e.g. panel.127.0.0.1.sslip.io).
+# Browsers, the app and other clients outside the stack trust none of these
+# certificates until they trust Caddy's root:
+#   docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .
+# ACME_CA is ignored: with any other issuer Caddy creates no local root, and
+# the server would wait for one until compose gives up.
+
+services:
+  caddy:
+    environment:
+      CADDY_CERT_ISSUER: cert_issuer internal
+    # Caddy creates its root when it starts, and the server waits for that
+    # root (through localca); Caddy waiting for the server would deadlock.
+    # !override needs Compose 2.24.4.
+    depends_on: !override
+      media-volumes:
+        condition: service_completed_successfully
+
+  # Writes the server image's system CA bundle followed by Caddy's local root
+  # to /trust/ca-bundle.crt, and rewrites it when the root changes (a new
+  # caddy_data volume gets a new root). Healthy only while the bundle ends
+  # with the current root, so the server never starts with a stale one.
+  localca:
+    image: ghcr.io/rdestio/rdeststream-server:${RDESTSTREAM_VERSION:?set RDESTSTREAM_VERSION in .env}
+    restart: unless-stopped
+    # Caddy's storage is readable by its owner only (see media-volumes).
+    user: "10002:10002"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    mem_limit: 64m
+    pids_limit: ${PIDS_LIMIT:-1024}
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-10m}
+        max-file: ${LOG_MAX_FILE:-5}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        trap 'exit 0' TERM INT
+        sys=/etc/ssl/certs/ca-certificates.crt
+        root=/caddy-data/caddy/pki/authorities/local/root.crt
+        while :; do
+          if [ -s "$$root" ] && ! cat "$$sys" "$$root" | cmp -s - /trust/ca-bundle.crt 2>/dev/null; then
+            cat "$$sys" "$$root" > /trust/.new && chmod 644 /trust/.new &&
+              mv /trust/.new /trust/ca-bundle.crt && echo "bundle written"
+          fi
+          sleep 2 & wait $$!
+        done
+    depends_on:
+      - caddy
+    volumes:
+      - caddy_data:/caddy-data:ro
+      - localca:/trust
+    healthcheck:
+      test: ["CMD-SHELL", "r=/caddy-data/caddy/pki/authorities/local/root.crt; b=/trust/ca-bundle.crt; test -s $$r && test -s $$b && tail -c $$(wc -c < $$r) $$b | cmp -s - $$r"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+
+  # The only container that calls https://AUTH_DOMAIN (signing keys, user
+  # management) and rtsps://RTC_DOMAIN (ffmpeg). The server process loads the
+  # bundle once, so restart it after Caddy's root changes.
+  server:
+    environment:
+      SSL_CERT_FILE: /local-ca/ca-bundle.crt
+    volumes:
+      - localca:/local-ca:ro
+    depends_on:
+      localca:
+        condition: service_healthy
+
+  media-volumes:
+    volumes:
+      - localca:/v/localca
+
+volumes:
+  localca:

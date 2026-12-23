@@ -1,0 +1,12 @@
+.git
+.gomodcache
+.env*
+backup/
+backup.*/
+out
+web/node_modules
+web/dist
+certs
+apk
+.claude
+.superpowers

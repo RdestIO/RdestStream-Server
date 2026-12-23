@@ -1,0 +1,106 @@
+# Local development stack: panel and API on http://localhost:8080, plain
+# RTSP/RTMP/SRT/WebRTC from MediaMTX, no TLS, no Zitadel unless ZITADEL_*
+# is set in the environment or .env. Every port is bound to 127.0.0.1.
+# rtsps_url stays empty, so the Android app (a debug build) publishes here
+# only over WebRTC, with its "Debug options" on; RTSPS needs compose.yaml
+# with compose.local.yaml.
+#
+#   docker compose -f compose.dev.yaml up -d --build
+#
+# Panel login: the login screen's dev-token sign-in with the dev token
+# dev-admin-token (ADMIN_TOKEN below). The secrets here are placeholders that
+# only DEV_MODE accepts.
+
+name: rdeststream-dev
+
+services:
+  postgres:
+    # Images 18+ keep the cluster in /var/lib/postgresql/<major>/docker, so
+    # the volume is mounted one level above .../data.
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_USER: rdeststream
+      POSTGRES_PASSWORD: dev
+      POSTGRES_DB: rdeststream
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rdeststream -d rdeststream"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  server:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Above the 10 s for running requests, the 5 s statistics flush and the
+    # 2 s database close that follow SIGTERM.
+    stop_grace_period: 20s
+    environment:
+      DEV_MODE: "true"
+      LISTEN_ADDR: ":8080"
+      DB_URL: postgres://rdeststream:dev@postgres:5432/rdeststream?sslmode=disable
+      ADMIN_TOKEN: dev-admin-token
+      PLAYBACK_SECRET: dev-playback-secret
+      PUBLIC_RTSP_HOST: localhost
+      PUBLIC_RTMP_ENABLED: "true"
+      PUBLIC_SRT_ENABLED: "true"
+      PUBLIC_WHEP_BASE: http://localhost:8889
+      MEDIAMTX_API_URL: http://mediamtx:9997
+      MEDIAMTX_PLAYBACK_URL: http://mediamtx:9996
+      ZITADEL_ISSUER: ${ZITADEL_ISSUER:-}
+      ZITADEL_CLIENT_ID: ${ZITADEL_CLIENT_ID:-}
+      ZITADEL_APP_CLIENT_ID: ${ZITADEL_APP_CLIENT_ID:-}
+      ZITADEL_PROJECT_ID: ${ZITADEL_PROJECT_ID:-}
+      ZITADEL_PAT: ${ZITADEL_PAT:-}
+      # true when the Zitadel above sends mail (docs/zitadel.md section 6).
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-}
+      APK_PATH: /apk/rdeststream.apk
+    volumes:
+      # MediaMTX's recordings: sizes and seekable playback.
+      - recordings:/recordings:ro
+      # Recordings uploaded from the Android app.
+      - uploads:/uploads
+      # rdeststream.apk (and changelog.json) offered for download, if present.
+      - apk:/apk:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/api/v1/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  mediamtx:
+    image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    depends_on:
+      server:
+        condition: service_healthy
+    volumes:
+      - ./deploy/mediamtx.dev.yml:/mediamtx.yml:ro
+      - recordings:/recordings
+    ports:
+      # API :9997 and playback :9996 stay internal.
+      - "127.0.0.1:8554:8554"          # RTSP
+      - "127.0.0.1:8000:8000/udp"      # RTP (RTSP over UDP)
+      - "127.0.0.1:8001:8001/udp"      # RTCP
+      - "127.0.0.1:8889:8889"          # WebRTC signalling (WHIP/WHEP)
+      - "127.0.0.1:8189:8189/udp"      # WebRTC ICE
+      - "127.0.0.1:8189:8189/tcp"      # WebRTC ICE over TCP
+      - "127.0.0.1:1935:1935"          # RTMP
+      - "127.0.0.1:8890:8890/udp"      # SRT
+
+  # compose.build.yaml adds a build to these two services of compose.yaml;
+  # the profile keeps them out of the dev stack.
+  bootstrap:
+    profiles: [unused]
+  certsync:
+    profiles: [unused]
+
+volumes:
+  pgdata:
+  recordings:
+  uploads:
+  apk:

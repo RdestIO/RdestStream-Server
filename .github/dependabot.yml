@@ -1,0 +1,106 @@
+# Dependency update pull requests. Dependabot, not Renovate: it is built
+# into GitHub and needs neither an app with write access nor a token stored
+# in this repository.
+#
+# What it does not update, by hand at each release (docs/security.md,
+# "Supply chain and releases"): the images that workflows and scripts run
+# with `docker run` (BuildKit, binfmt, the SBOM scanner, the linters, Trivy).
+# The scripts' Go, Node and Alpine images are read from the Dockerfile and
+# move with it. The Zitadel images, whose tag in compose.yaml sits inside
+# ${ZITADEL_VERSION:-...}, are repeated in deploy/zitadel/Dockerfile for
+# Dependabot to propose (unverified until its first run on GitHub); such a
+# pull request fails compose-check until a maintainer copies the new tag and
+# digest into compose.yaml and the tag into .env.example and
+# docs/self-hosting.md.
+#
+# Its pull requests are exempt from the DCO check (ci.yml, job dco). The
+# notices job fails on every one that changes a dependency's version until
+# a maintainer pushes a regenerated THIRD-PARTY-NOTICES.md
+# (sh scripts/third-party-notices.sh) to its branch: a new version can
+# change a licence, and the check makes someone read it. After that push
+# Dependabot no longer rebases the pull request; a conflict is resolved by
+# hand, or the comment "@dependabot recreate" rebuilds the pull request
+# without that commit, which is then pushed again.
+#
+# cooldown: a version update is proposed only once the release has been
+# public for 7 days, so that a compromised version is more likely to be
+# pulled before Dependabot offers it (zizmor's dependabot-cooldown audit);
+# security updates are not delayed.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      web:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /scripts/e2e
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      e2e:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # FROM lines of the Dockerfile and of scripts/e2e/Dockerfile, tag and
+  # digest together.
+  - package-ecosystem: docker
+    directories: [/, /scripts/e2e]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  # Zitadel and its login UI, released together: one pull request.
+  - package-ecosystem: docker
+    directory: /deploy/zitadel
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      zitadel:
+        patterns: ["*zitadel*"]
+
+  # image: lines of compose*.yaml.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # A Postgres major changes the cluster's on-disk format: an upgrade
+      # needs the dump and restore of docs/self-hosting.md.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+
+  # uses: lines, pinned by commit SHA with the version in a comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

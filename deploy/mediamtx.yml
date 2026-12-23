@@ -1,0 +1,81 @@
+# MediaMTX configuration for compose.yaml (bluenviron/mediamtx:1.22.1).
+# Keys not listed keep the image defaults. compose.yaml and
+# compose.plain-ingest.yaml override single keys with MTX_<KEY> variables.
+
+# All authentication decisions are delegated to the server. The hook is
+# reached over the compose network (never through Caddy, which answers 403
+# for it on the panel domain).
+authMethod: http
+authHTTPAddress: http://server:8080/api/v1/mediamtx/auth
+# No exclusions: requests to the control API (:9997), the playback server
+# (:9996), metrics and pprof go to the hook too, which accepts only the
+# server's own credential for them. Another container on the compose
+# network gets 401.
+authHTTPExclude: []
+
+# Internal API (stream state, per-path recording). Not published.
+api: yes
+apiAddress: :9997
+
+# Playback server for recorded segments. Not published; the server proxies
+# listing and media.
+playback: yes
+playbackAddress: :9996
+
+# Media-over-QUIC (default on since 1.19.0, listener :8892) is unused; off
+# to avoid the extra listener and its self-signed-certificate warning.
+moq: no
+
+rtsp: yes
+# RTSPS only. The certificate for RTC_DOMAIN is kept up to date by certsync
+# and reloaded without a restart. compose.plain-ingest.yaml sets
+# MTX_RTSPENCRYPTION=optional, which adds plain RTSP on :8554.
+rtspEncryption: strict
+rtspAddress: :8554
+rtspsAddress: :8322
+rtspServerCert: /certs/rtsp.crt
+rtspServerKey: /certs/rtsp.key
+
+# Plain RTMP (:1935) and SRT (:8890) ingest; compose.plain-ingest.yaml
+# switches them on (MTX_RTMP, MTX_SRT). SRT publishes with
+# streamid=publish:<path>:<user>:<pass>.
+rtmp: no
+rtmpAddress: :1935
+srt: no
+srtAddress: :8890
+# HLS is off: no client of this server uses it, and its sessions would
+# escape the kick that ends restream readers after a key change.
+hls: no
+
+webrtc: yes
+webrtcAddress: :8889
+# WebRTC media is DTLS/SRTP encrypted end to end; Caddy terminates TLS for
+# the signalling on RTC_DOMAIN, so MediaMTX serves plain HTTP internally.
+# Both ICE addresses are set by compose.yaml from WEBRTC_ICE_PORT.
+webrtcLocalUDPAddress: :8189
+# ICE over TCP for networks that block UDP.
+webrtcLocalTCPAddress: :8189
+# Set by compose.yaml from PUBLIC_IP (MTX_WEBRTCADDITIONALHOSTS).
+webrtcAdditionalHosts: []
+
+# Recording defaults. Recording itself stays OFF here; the server enables it
+# per path through the control API (POST /v3/config/paths/add/<path>
+# {"record": true}) for streams with record_enabled, and re-applies that
+# state on startup (API changes are in-memory only). Explicit paths added via
+# the API inherit these defaults.
+pathDefaults:
+  # Auto-reconnect depends on this: when the phone republishes after a network
+  # outage, the new publisher must replace the stale (zombie) one instead of
+  # being rejected. "yes" is the MediaMTX default; written explicitly so a future
+  # change of that default cannot silently break the reconnect path.
+  overridePublisher: yes
+  record: no
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 1h
+  # Retention; compose.yaml sets it from RECORDING_DELETE_AFTER (default 720h).
+  recordDeleteAfter: 720h
+
+paths:
+  all_others:

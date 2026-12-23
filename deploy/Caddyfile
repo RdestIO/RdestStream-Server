@@ -1,0 +1,257 @@
+# Caddyfile for compose.yaml. Every name comes from the environment that
+# compose.yaml passes in:
+#   PANEL_DOMAIN  panel + API          -> server:8080
+#   RTC_DOMAIN    WHIP/WHEP signalling -> mediamtx:8889
+#   AUTH_DOMAIN   Zitadel              -> zitadel:8080, zitadel-login:3000 (optional)
+#   APP_DOMAIN    APK download         -> server:8080 (optional)
+#
+# Certificates live in the caddy_data volume; certsync copies the one for
+# RTC_DOMAIN to MediaMTX for RTSPS.
+{
+	email {$ACME_EMAIL}
+	# "cert_issuer <ACME_CA>" when .env sets ACME_CA (for example
+	# "cert_issuer internal" for a local test without public DNS), else empty.
+	{$CADDY_CERT_ISSUER}
+
+	# X-Forwarded-For from the reverse proxies in CADDY_TRUSTED_PROXIES (IP
+	# addresses or CIDR prefixes, space-separated; empty = none) is kept and
+	# Caddy appends the proxy's address; from any other client Caddy replaces
+	# it with the client's address. X-Forwarded-Host and X-Forwarded-Proto
+	# from those proxies are kept too; the auth site below replaces all three.
+	# Strict: the client of the access log is the rightmost address that is
+	# not a trusted proxy.
+	servers {
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES}
+		trusted_proxies_strict
+	}
+
+	# Every log other than the sites' access logs, the error log included:
+	# the organization-invite token in the path goes, and so does the whole
+	# query and fragment (restream key, playback token, OIDC code), also in
+	# the Referer.
+	log default {
+		format filter {
+			wrap console
+			fields {
+				request>uri multi_regexp {
+					regexp "^(/invite/|/api/v1/public/invites/)[^/?#]+" "${1}REDACTED"
+					regexp "[?#].*" "?REDACTED"
+				}
+				request>headers>Referer multi_regexp {
+					regexp "(/invite/)[^/?#]+" "${1}REDACTED"
+					regexp "[?#].*" "?REDACTED"
+				}
+			}
+		}
+	}
+}
+
+# ---------------------------------------------------------------------------
+# Panel: SPA + JSON API.
+# ---------------------------------------------------------------------------
+{$PANEL_DOMAIN} {
+	encode zstd gzip
+
+	# Recording media is fetched by an HTML5 <video> element that cannot send an
+	# Authorization header, so its short-lived (5 min) HMAC playback token rides
+	# in the ?token= query. The restream embed player (/embed/{path})
+	# carries the stream's restream key in ?key=, the OIDC callback
+	# (/auth/callback) the authorization code in ?code=, and the organization
+	# invite (/invite/{token}, /api/v1/public/invites/{token}/...) its token in
+	# the path. Redact them from the access log so none ever lands on disk (the
+	# Referer header too, see below).
+	log {
+		format filter {
+			wrap console
+			fields {
+				request>uri multi_regexp {
+					regexp "^(/invite/|/api/v1/public/invites/)[^/?#]+" "${1}REDACTED"
+					regexp "([?&](?:token|key|code)=)[^&#]*" "${1}REDACTED"
+				}
+				# Same-origin requests from /auth/callback?code=...,
+				# /embed/{path}?key=... and /invite/{token} carry that URL in
+				# Referer: the invite token and the query go.
+				request>headers>Referer multi_regexp {
+					regexp "(/invite/)[^/?#]+" "${1}REDACTED"
+					regexp "[?#].*" "?REDACTED"
+				}
+			}
+		}
+	}
+
+	# Security headers shared by every response on this domain: HSTS, nosniff
+	# and dropping the Server banner. Referrer-Policy is NOT set here — it
+	# differs per route (see the framing blocks below), and this block is
+	# deferred (it deletes -Server), so it would overwrite a per-route value.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	# Framing, CSP and Referrer-Policy, split by two DISJOINT matchers (exact
+	# complements). Do not fold them back into the block above: a header block
+	# that deletes a field (-Server) is deferred to response time, so it would
+	# re-apply DENY / 'none' / the panel Referrer-Policy after any later
+	# /embed/{path} override.
+	# - The panel itself may never be framed (clickjacking). The SPA session
+	#   (OIDC / dev token) lives in sessionStorage, so its CSP is the main brake
+	#   on XSS token theft. connect-src allows the API (self), the WebRTC
+	#   signaling host (WHEP fetches SDP from RTC_DOMAIN) and the Zitadel origin
+	#   (OIDC token + JWKS); img-src needs data: (QR codes) and blob: (thumbnail
+	#   object URLs); style-src needs 'unsafe-inline' for React inline styles.
+	# - /embed/{path} (exactly one segment, like the SPA route) is the restream
+	#   player, meant for <iframe>s on any website. It has no actions,
+	#   never reads the panel session and never talks to Zitadel, so its CSP
+	#   drops AUTH_ORIGIN and allows any ancestor. Its URL carries the restream
+	#   key in ?key=, so it sends no Referer at all — otherwise every same-origin
+	#   request (assets, playback POST) would carry the key in its Referer header.
+	#   /embed/a/b is routed by the SPA to the panel catch-all, so it gets the
+	#   panel headers.
+	@embed path_regexp ^/embed/[^/]+$
+	@panel not path_regexp ^/embed/[^/]+$
+	header @panel {
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://{$RTC_DOMAIN} {$AUTH_ORIGIN}; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' {$AUTH_ORIGIN}; object-src 'none'"
+	}
+	header @embed {
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://{$RTC_DOMAIN}; media-src 'self' blob:; frame-ancestors *; base-uri 'self'; form-action 'self'; object-src 'none'"
+	}
+
+	# Defense-in-depth: the MediaMTX auth hook (POST /api/v1/mediamtx/auth) is
+	# meant for MediaMTX over the compose network. With MEDIAMTX_HOOK_SECRET set
+	# it answers only callers that send the secret; without it, anyone who
+	# reaches it. Either way it stays off the public panel domain. MediaMTX
+	# reaches it at http://server:8080/api/v1/mediamtx/auth, not through Caddy.
+	@mtxauth path /api/v1/mediamtx/auth
+	respond @mtxauth 403
+
+	reverse_proxy server:8080
+}
+
+# ---------------------------------------------------------------------------
+# WebRTC signaling: WHIP ingest + WHEP playback (plain HTTP POST/GET/PATCH/DELETE
+# carrying SDP). The actual media is DTLS/SRTP on WEBRTC_ICE_PORT (8189) udp/tcp, direct to the
+# host — not proxied here. TLS is terminated by Caddy; MediaMTX serves plain
+# HTTP internally on :8889.
+# ---------------------------------------------------------------------------
+{$RTC_DOMAIN} {
+	# SDP offers/answers are small, but be generous and let large bodies through.
+	request_body {
+		max_size 10MB
+	}
+
+	# reverse_proxy passes through Authorization and Content-Type: application/sdp
+	# unchanged, and forwards all methods (POST/GET/PATCH/DELETE) that WHIP/WHEP use.
+	reverse_proxy mediamtx:8889
+}
+
+# ---------------------------------------------------------------------------
+# Zitadel: the login UI under /ui/v2/login, everything else (OIDC, APIs,
+# console) to the API over HTTP/2 cleartext. Zitadel sets its own security
+# headers.
+# Without AUTH_DOMAIN (external Zitadel) the address becomes a snippet name
+# that nothing imports, so the site does not exist.
+# ---------------------------------------------------------------------------
+{$AUTH_DOMAIN:(no_auth_domain)} {
+	# Login URLs and redirects carry one-time codes and auth request IDs: the
+	# query is cut from the logged URI, the Referer and the Location header.
+	log {
+		format filter {
+			wrap console
+			fields {
+				request>uri regexp "[?#].*" "?REDACTED"
+				request>headers>Referer regexp "[?#].*" "?REDACTED"
+				resp_headers>Location regexp "[?#].*" "?REDACTED"
+			}
+		}
+	}
+
+	# The login UI builds its links (password reset, e-mail verification) on
+	# the host in X-Zitadel-Public-Host, X-Zitadel-Forward-Host or
+	# X-Forwarded-Host and picks the instance by X-Zitadel-Instance-Host;
+	# Zitadel also takes the instance's host from Forwarded and
+	# X-Zitadel-Forwarded. None of them comes from a client or from a proxy
+	# in CADDY_TRUSTED_PROXIES: Caddy drops them here and sets
+	# X-Forwarded-Host and X-Forwarded-Proto to this site's name and https,
+	# so links always name this site. Literal values rather than {host} and
+	# {scheme}: with those, Caddy warns "Unnecessary header_up" at every start
+	# although its default keeps a listed proxy's values. Zitadel records
+	# X-Forwarded-For as a session's address: it gets the client_ip of the
+	# access log, without the entries a visitor wrote.
+	request_header -X-Zitadel-Public-Host
+	request_header -X-Zitadel-Forward-Host
+	request_header -X-Zitadel-Instance-Host
+	request_header -Forwarded
+	request_header -X-Zitadel-Forwarded
+
+	# Zitadel's metrics and readiness endpoints stay on the compose network
+	# (bootstrap and the healthcheck do not pass through Caddy).
+	handle /debug/* {
+		respond 404
+	}
+	handle /ui/v2/login* {
+		reverse_proxy zitadel-login:3000 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Host {$AUTH_DOMAIN}
+			header_up X-Forwarded-Proto https
+		}
+	}
+	handle {
+		reverse_proxy h2c://zitadel:8080 {
+			header_up -TE
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Host {$AUTH_DOMAIN}
+			header_up X-Forwarded-Proto https
+		}
+	}
+}
+
+# ---------------------------------------------------------------------------
+# APK download host (optional): any path answers with the newest APK from
+# GET /api/v1/app/download, rewritten internally (no redirect), so the
+# server's attachment name, ranges and download statistics apply.
+# Unset APP_DOMAIN takes the default, a snippet name nothing imports, so the
+# site does not exist. An empty value would be an empty site address, which
+# fails the whole file: compose.yaml maps empty to the same default.
+# ---------------------------------------------------------------------------
+{$APP_DOMAIN:(no_app_domain)} {
+	log {
+		format console
+	}
+
+	# The server sends Last-Modified and no Cache-Control, which allows
+	# heuristic reuse of an older APK. no-store also keeps every download a
+	# full request that the statistics count (a 304 revalidation is not).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Cache-Control "no-store"
+		-Server
+	}
+
+	@download method GET HEAD
+	handle @download {
+		# The trailing ? drops the visitor's query.
+		rewrite * /api/v1/app/download?
+		reverse_proxy server:8080 {
+			# A valid X-Rdest-Install-Id would count the download as the app's
+			# and record app activity for that id.
+			header_up -X-Rdest-*
+			# No APK: the server's 404 body is API JSON.
+			@unavailable status 404
+			handle_response @unavailable {
+				respond "No app available for download." 404
+			}
+		}
+	}
+
+	# Other methods stop here. Allow matches the server, whose /app/download
+	# route is GET only (it answers HEAD with 405 itself).
+	handle {
+		header Allow GET
+		respond 405
+	}
+}

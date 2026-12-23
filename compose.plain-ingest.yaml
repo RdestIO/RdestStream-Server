@@ -1,0 +1,29 @@
+# Overlay for compose.yaml: unencrypted ingest for cameras and encoders
+# without RTSPS. It opens plain RTSP (8554, plus 8000-8001/udp), RTMP (1935)
+# and SRT (8890/udp), and makes the API offer rtmp_url and srt_url. Enable it
+# in .env with this line (compose.build.yaml stays in it while no image is
+# published)
+#   COMPOSE_FILE=compose.yaml:compose.build.yaml:compose.plain-ingest.yaml
+# Each protocol can be switched off again in .env; MTX_RTSPENCRYPTION=strict
+# closes plain RTSP. Publish credentials and video cross the network in
+# cleartext on these ports.
+
+services:
+  server:
+    environment:
+      PUBLIC_RTMP_ENABLED: ${PUBLIC_RTMP_ENABLED:-true}
+      PUBLIC_SRT_ENABLED: ${PUBLIC_SRT_ENABLED:-true}
+
+  mediamtx:
+    environment:
+      # optional = plain RTSP and RTSPS side by side; strict = RTSPS only.
+      MTX_RTSPENCRYPTION: ${MTX_RTSPENCRYPTION:-optional}
+      # true or false: the server and MediaMTX read the same value.
+      MTX_RTMP: ${PUBLIC_RTMP_ENABLED:-true}
+      MTX_SRT: ${PUBLIC_SRT_ENABLED:-true}
+    ports:
+      - "8554:8554"        # RTSP
+      - "8000:8000/udp"    # RTP (RTSP over UDP)
+      - "8001:8001/udp"    # RTCP
+      - "1935:1935"        # RTMP
+      - "8890:8890/udp"    # SRT

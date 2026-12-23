@@ -1,0 +1,19 @@
+.env*
+!.env.example
+# The backup recipe of docs/self-hosting.md: every file in it is secret.
+backup/
+backup.*/
+# A host directory an overlay may mount instead of the certs volume holds private keys.
+/certs/
+out/
+.gomodcache/
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+# Files dropped for download (APK_DIR); the directory itself stays.
+apk/*
+!apk/.gitkeep
+
+# Local agent tooling
+.claude/
+.superpowers/

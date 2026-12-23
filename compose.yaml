@@ -1,0 +1,549 @@
+# RdestStream: self-hosted stack. Settings come from .env (see .env.example).
+#
+#   caddy      public TLS for PANEL_DOMAIN (server), RTC_DOMAIN (mediamtx
+#              WHIP/WHEP signalling), AUTH_DOMAIN (Zitadel) and APP_DOMAIN
+#   mediamtx   publishes only RTSPS and the WebRTC/SRTP media ports; plain
+#              RTSP, RTMP and SRT need compose.plain-ingest.yaml
+#   certsync   copies Caddy's certificate for RTC_DOMAIN to MediaMTX (RTSPS)
+#   media-volumes
+#              one-shot: hands the volumes of the three above to their user
+#   preflight, zitadel-volumes, zitadel, zitadel-login, bootstrap
+#              profile "zitadel" (COMPOSE_PROFILES=zitadel): the bundled
+#              identity provider, checked by the one-shot preflight, its
+#              volumes handed to its user by the one-shot zitadel-volumes,
+#              and provisioned by the one-shot bootstrap
+#   server, postgres
+#              not published; reached over the compose networks only
+#
+# Networks: "default" (caddy, postgres, server, mediamtx) and "idp" (caddy,
+# postgres, zitadel, zitadel-login, bootstrap). Nothing on idp reaches
+# MediaMTX's unauthenticated API and playback ports. certsync and the
+# one-shots preflight, zitadel-volumes and media-volumes have no network.
+#
+# Values derived from the domains (DB_URL, PUBLIC_WHEP_BASE, AUTH_ORIGIN, ...)
+# are set here, not in .env. The server takes ZITADEL_ISSUER and the client
+# IDs from the bootstrap file unless .env sets them (external Zitadel).
+
+# Volume and network names start with this, whatever the checkout directory
+# is called; COMPOSE_PROJECT_NAME overrides it.
+name: rdeststream
+
+# Third-party images are pinned by digest next to their tag: a tag can be
+# moved, a digest cannot. docs/self-hosting.md "Upgrade" says how to update
+# them.
+
+# Memory limits (mem_limit) are several times the peak each service reached
+# in scripts/e2e-selfhost.sh and in a test with six 720p publishers; the
+# server's also holds about 16 concurrent thumbnail ffmpeg runs (docs/
+# self-hosting.md, SERVER_MEM_LIMIT). The *_MEM_LIMIT variables in .env
+# change them. pids_limit counts processes and threads and leaves room for
+# hosts with many cores; PIDS_LIMIT changes it, SERVER_PIDS_LIMIT the
+# server's.
+
+# Every container's log is rotated; Docker keeps all of it otherwise.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: ${LOG_MAX_FILE:-5}
+
+# Containers that run this project's own binary, and preflight.
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  logging: *logging
+
+# Third-party images.
+x-no-new-privileges: &no-new-privileges
+  security_opt: [no-new-privileges:true]
+  logging: *logging
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    <<: *no-new-privileges
+    # The owner of its volumes (media-volumes). Binds 80 and 443 without a
+    # capability: no-new-privileges ignores the binary's file capability,
+    # the sysctl opens the ports from 80 up in this container's network
+    # namespace only.
+    user: "10002:10002"
+    cap_drop: [ALL]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 80
+    mem_limit: ${CADDY_MEM_LIMIT:-256m}
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: unless-stopped
+    depends_on:
+      media-volumes:
+        condition: service_completed_successfully
+      server:
+        condition: service_started
+      mediamtx:
+        condition: service_started
+    ports:
+      - "80:80"          # ACME HTTP-01 and the redirect to HTTPS
+      - "443:443"
+      - "443:443/udp"    # HTTP/3
+    environment:
+      PANEL_DOMAIN: ${PANEL_DOMAIN:?set PANEL_DOMAIN in .env}
+      RTC_DOMAIN: ${RTC_DOMAIN:?set RTC_DOMAIN in .env}
+      # Empty becomes the Caddyfile's snippet name, which disables the site:
+      # Caddy rejects an empty site address.
+      AUTH_DOMAIN: ${AUTH_DOMAIN:-(no_auth_domain)}
+      APP_DOMAIN: ${APP_DOMAIN:-(no_app_domain)}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+      # "cert_issuer <ACME_CA>" as a global option, or nothing (Caddy's
+      # default public CAs).
+      CADDY_CERT_ISSUER: ${ACME_CA:+cert_issuer ${ACME_CA}}
+      # OIDC origin for the panel's Content-Security-Policy; empty without
+      # any Zitadel (ADMIN_TOKEN only).
+      AUTH_ORIGIN: ${ZITADEL_ISSUER:-${AUTH_DOMAIN:+https://${AUTH_DOMAIN}}}
+      # Reverse proxies in front of Caddy whose X-Forwarded-For it keeps.
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data      # certificates and ACME account: back up
+      - caddy_config:/config
+    networks:
+      default:
+        aliases:
+          # The server resolves the auth domain to Caddy (it fetches the
+          # issuer's signing keys) instead of looping through the public IP,
+          # which not every host routes back.
+          - ${AUTH_DOMAIN:-caddy}
+      idp:
+
+  postgres:
+    # Images 18+ keep the cluster in /var/lib/postgresql/<major>/docker, so
+    # the volume is mounted one level above .../data.
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    <<: *no-new-privileges
+    # The image's postgres user (70) from the start: its entrypoint then
+    # needs no root to chown the cluster, which it did on earlier starts.
+    user: postgres
+    cap_drop: [ALL]
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rdeststream
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run gen-env to add POSTGRES_PASSWORD to .env}
+      POSTGRES_DB: rdeststream
+      # Read by deploy/postgres-init/10-zitadel-db.sh on the first start only.
+      ZITADEL_DB_PASSWORD: ${ZITADEL_DB_PASSWORD:?run gen-env to add ZITADEL_DB_PASSWORD to .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./deploy/postgres-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - default
+      - idp
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rdeststream -d rdeststream"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  zitadel:
+    # ZITADEL_VERSION (zitadel and zitadel-login) replaces the tag and the
+    # digest.
+    image: ghcr.io/zitadel/zitadel:${ZITADEL_VERSION:-v4.22.1@sha256:51439038cac3dfeaf866581875ef38152538cc9068f66eed8066581f303cb228}
+    <<: *no-new-privileges
+    # Runs as its image's user (1000), which zitadel-volumes makes the owner
+    # of the PAT volumes; needs no capability.
+    cap_drop: [ALL]
+    profiles: [zitadel]
+    mem_limit: ${ZITADEL_MEM_LIMIT:-1g}
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: unless-stopped
+    # As the image's user, zitadel (1000), which zitadel-volumes gives the
+    # PAT volumes to: a first initialisation that cannot write the PAT files
+    # cannot be retried on the same database.
+    command: start-from-init --masterkeyFromEnv
+    environment:
+      # Empty values of the bundled Zitadel's settings stop preflight, not
+      # Compose: an external Zitadel leaves them empty.
+      ZITADEL_MASTERKEY: ${ZITADEL_MASTERKEY:-}
+      ZITADEL_EXTERNALDOMAIN: ${AUTH_DOMAIN:-}
+      ZITADEL_EXTERNALPORT: "443"
+      ZITADEL_EXTERNALSECURE: "true"
+      ZITADEL_PORT: "8080"
+      ZITADEL_TLS_ENABLED: "false"
+      ZITADEL_DATABASE_POSTGRES_DSN: postgresql://zitadel:${ZITADEL_DB_PASSWORD:-}@postgres:5432/zitadel?sslmode=disable
+
+      ZITADEL_FIRSTINSTANCE_INSTANCENAME: RdestStream
+      ZITADEL_FIRSTINSTANCE_ORG_NAME: RdestStream
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_USERNAME: ${ADMIN_EMAIL:-}
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_FIRSTNAME: Admin
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_LASTNAME: RdestStream
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_EMAIL_ADDRESS: ${ADMIN_EMAIL:-}
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_EMAIL_VERIFIED: "true"
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "true"
+
+      # IAM_OWNER PAT for the bootstrap service, written at the first start
+      # only, to a volume that only zitadel and bootstrap mount.
+      ZITADEL_FIRSTINSTANCE_PATPATH: /zitadel/admin-pat/admin.pat
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: rdeststream-bootstrap
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: RdestStream bootstrap
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+
+      # PAT of the login UI's service user, on its own volume (zitadel-login).
+      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /zitadel/login-pat/login-client.pat
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_USERNAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_NAME: Automatically Initialized IAM_LOGIN_CLIENT
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "true"
+      # Accounts are created through the RdestStream API only. Both apply
+      # when the instance is created (first start).
+      ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER: "false"
+      ZITADEL_DEFAULTINSTANCE_RESTRICTIONS_DISALLOWPUBLICORGREGISTRATION: "true"
+      # The login URL variables (ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_BASEURI,
+      # ZITADEL_OIDC_DEFAULTLOGINURLV2, ...) stay unset: their relative
+      # defaults follow the request host, while a set value is stored at the
+      # first start and breaks login after an AUTH_DOMAIN change.
+    healthcheck:
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 10s
+      timeout: 30s
+      retries: 12
+      start_period: 20s
+    volumes:
+      - zitadel-admin-pat:/zitadel/admin-pat
+      - zitadel-login-pat:/zitadel/login-pat
+    networks:
+      - idp
+    depends_on:
+      postgres:
+        condition: service_healthy
+      preflight:
+        condition: service_completed_successfully
+      zitadel-volumes:
+        condition: service_completed_successfully
+
+  # Gives the PAT volumes to the zitadel image's user. Docker creates a named
+  # volume root-owned, and Zitadel ran as root before 2026-12, so existing
+  # files are root's too.
+  zitadel-volumes:
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    <<: *hardened
+    profiles: [zitadel]
+    user: "0"
+    cap_add: [CHOWN]
+    mem_limit: 64m
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: "no"
+    network_mode: none
+    entrypoint: ["chown", "-R", "1000:1000", "/zitadel/admin-pat", "/zitadel/login-pat"]
+    volumes:
+      - zitadel-admin-pat:/zitadel/admin-pat
+      - zitadel-login-pat:/zitadel/login-pat
+
+  # Refuses to let Zitadel initialise without the values only the bundled
+  # Zitadel needs: ":?" cannot require them, because they stay empty with an
+  # external Zitadel. It sees whether each is set, never its value.
+  preflight:
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    <<: *hardened
+    user: postgres
+    profiles: [zitadel]
+    mem_limit: 64m
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: "no"
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        rc=0
+        for v in AUTH_DOMAIN ADMIN_EMAIL ZITADEL_MASTERKEY ZITADEL_LOGIN_COOKIE_SECRET ADMIN_INITIAL_PASSWORD; do
+          eval "has=\$${HAS_$$v:-}"
+          [ -n "$$has" ] || { echo "$$v is empty; set it in .env for the bundled Zitadel (COMPOSE_PROFILES=zitadel)."; rc=1; }
+        done
+        exit $$rc
+    environment:
+      HAS_AUTH_DOMAIN: ${AUTH_DOMAIN:+1}
+      HAS_ADMIN_EMAIL: ${ADMIN_EMAIL:+1}
+      HAS_ZITADEL_MASTERKEY: ${ZITADEL_MASTERKEY:+1}
+      HAS_ZITADEL_LOGIN_COOKIE_SECRET: ${ZITADEL_LOGIN_COOKIE_SECRET:+1}
+      HAS_ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:+1}
+
+  zitadel-login:
+    image: ghcr.io/zitadel/zitadel-login:${ZITADEL_VERSION:-v4.22.1@sha256:a2a4cf615afddd950d775678c3dcde034f627ffecbfe325f8c9659972703e209}
+    <<: *no-new-privileges
+    cap_drop: [ALL]
+    profiles: [zitadel]
+    mem_limit: ${ZITADEL_LOGIN_MEM_LIMIT:-512m}
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: unless-stopped
+    environment:
+      ZITADEL_API_URL: http://zitadel:8080
+      NEXT_PUBLIC_BASE_PATH: /ui/v2/login
+      ZITADEL_SERVICE_USER_TOKEN_FILE: /zitadel/login-pat/login-client.pat
+      ZITADEL_SESSION_COOKIE_SECRET: ${ZITADEL_LOGIN_COOKIE_SECRET:-}
+      CUSTOM_REQUEST_HEADERS: Host:${AUTH_DOMAIN:-},X-Forwarded-Proto:https
+      # The first login of a user with an unverified e-mail address asks for
+      # the code Zitadel mails, which needs SMTP.
+      EMAIL_VERIFICATION: ${SMTP_HOST:+true}
+    healthcheck:
+      test: ["CMD", "/bin/sh", "-c", "node /app/healthcheck.mjs http://localhost:3000/ui/v2/login/healthy"]
+      interval: 10s
+      timeout: 30s
+      retries: 12
+      start_period: 20s
+    volumes:
+      - zitadel-login-pat:/zitadel/login-pat:ro
+    networks:
+      - idp
+    depends_on:
+      zitadel:
+        condition: service_healthy
+
+  # Provisions Zitadel on every `up` (project, apps, sync user, admin role,
+  # lockout policy, SMTP) and writes the IDs the server needs to the
+  # bootstrap volume.
+  bootstrap:
+    image: ghcr.io/rdestio/rdeststream-server:${RDESTSTREAM_VERSION:?set RDESTSTREAM_VERSION in .env}
+    <<: *hardened
+    profiles: [zitadel]
+    command: bootstrap
+    mem_limit: 256m
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: "no"
+    environment:
+      AUTH_DOMAIN: ${AUTH_DOMAIN:-}
+      PANEL_DOMAIN: ${PANEL_DOMAIN:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ZITADEL_INTERNAL_URL: http://zitadel:8080
+      ZITADEL_ADMIN_PAT_FILE: /zitadel-admin-pat/admin.pat
+      BOOTSTRAP_FILE: /bootstrap/rdeststream.json
+      BOOTSTRAP_TIMEOUT: ${BOOTSTRAP_TIMEOUT:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-}
+      SMTP_TLS: ${SMTP_TLS:-}
+      ZITADEL_LOCKOUT_PASSWORD_ATTEMPTS: ${ZITADEL_LOCKOUT_PASSWORD_ATTEMPTS:-}
+      ZITADEL_LOCKOUT_OTP_ATTEMPTS: ${ZITADEL_LOCKOUT_OTP_ATTEMPTS:-}
+      ZITADEL_FORCE_MFA: ${ZITADEL_FORCE_MFA:-}
+    volumes:
+      - zitadel-admin-pat:/zitadel-admin-pat:ro
+      - bootstrap:/bootstrap
+    networks:
+      - idp
+    depends_on:
+      zitadel:
+        condition: service_healthy
+
+  server:
+    image: ghcr.io/rdestio/rdeststream-server:${RDESTSTREAM_VERSION:?set RDESTSTREAM_VERSION in .env}
+    <<: *hardened
+    # ffmpeg (thumbnails, probes) runs in this container too: one thumbnail
+    # run takes about 43 MiB and 23 threads, eight at once (the default
+    # THUMBNAIL_MAX_CONCURRENT) 325 MiB and 156 threads on 16 CPUs.
+    mem_limit: ${SERVER_MEM_LIMIT:-2g}
+    pids_limit: ${SERVER_PIDS_LIMIT:-4096}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+        required: false     # absent without the zitadel profile
+    # Above the 10 s for running requests, the 5 s statistics flush and the
+    # 2 s database close that follow SIGTERM.
+    stop_grace_period: 20s
+    environment:
+      LISTEN_ADDR: ":8080"
+      DB_URL: postgres://rdeststream:${POSTGRES_PASSWORD}@postgres:5432/rdeststream?sslmode=disable
+      # Missing or weak values make the server exit naming the variable.
+      PLAYBACK_SECRET: ${PLAYBACK_SECRET:-}
+      # MediaMTX presents it to the auth hook (MTX_AUTHHTTPADDRESS below);
+      # empty leaves the hook open to the containers of this network.
+      MEDIAMTX_HOOK_SECRET: ${MEDIAMTX_HOOK_SECRET:-}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      BOOTSTRAP_FILE: /bootstrap/rdeststream.json
+      # With the bundled Zitadel a missing bootstrap file stops the server,
+      # naming the bootstrap log, unless ZITADEL_ISSUER is set.
+      BOOTSTRAP_REQUIRED: ${AUTH_DOMAIN:+true}
+      ZITADEL_ISSUER: ${ZITADEL_ISSUER:-}
+      ZITADEL_CLIENT_ID: ${ZITADEL_CLIENT_ID:-}
+      ZITADEL_APP_CLIENT_ID: ${ZITADEL_APP_CLIENT_ID:-}
+      ZITADEL_PROJECT_ID: ${ZITADEL_PROJECT_ID:-}
+      ZITADEL_PAT: ${ZITADEL_PAT:-}
+      # The invitations Zitadel mails follow EMAIL_ENABLED, or SMTP_HOST when
+      # it is empty; invite links need neither.
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      PUBLIC_RTSP_HOST: ${RTC_DOMAIN}
+      PUBLIC_RTSP_TLS: "true"
+      # compose.plain-ingest.yaml switches these on together with the ports.
+      PUBLIC_RTMP_ENABLED: "false"
+      PUBLIC_SRT_ENABLED: "false"
+      PUBLIC_WHEP_BASE: https://${RTC_DOMAIN}
+      WEBRTC_PUBLIC_BASE: https://${RTC_DOMAIN}
+      MEDIAMTX_API_URL: http://mediamtx:9997
+      MEDIAMTX_PLAYBACK_URL: http://mediamtx:9996
+      # Thumbnails and resolution probes (ffmpeg). Strict RTSP encryption
+      # leaves no plain listener, and ffmpeg checks the certificate's chain
+      # and name: RTC_DOMAIN is an alias of mediamtx on the compose network.
+      MEDIAMTX_RTSP_URL: rtsps://${RTC_DOMAIN}:8322
+      THUMBNAIL_MAX_CONCURRENT: ${THUMBNAIL_MAX_CONCURRENT:-8}
+      APK_PATH: /apk/rdeststream.apk
+      # Per client IPv4 address or IPv6 /64 and minute; the panel's stats
+      # and thumbnail polling counts, the health check and the MediaMTX auth
+      # hook do not.
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-1500}
+      # Peers whose X-Forwarded-For names the client for every per-client
+      # limit: Caddy, and any proxy in front of it (docs/self-hosting.md).
+      # Set but empty trusts no peer.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-caddy}
+      LEAD_MAX_STREAMS_PER_TEAM: ${LEAD_MAX_STREAMS_PER_TEAM:-50}
+      LEAD_MAX_RECORDING_STREAMS_PER_TEAM: ${LEAD_MAX_RECORDING_STREAMS_PER_TEAM:-50}
+      LEAD_INVITES_PER_DAY: ${LEAD_INVITES_PER_DAY:-100}
+      RECORDINGS_MIN_FREE_MB: ${RECORDINGS_MIN_FREE_MB:-1024}
+      RETENTION_DAYS: ${RETENTION_DAYS:-0}
+      STATS_TZ: ${STATS_TZ:-UTC}
+      RECORDING_JOIN_MAX_GAP: ${RECORDING_JOIN_MAX_GAP:-10m}
+      RECORDING_JOIN_PARAMS: ${RECORDING_JOIN_PARAMS:-same-codec}
+    # Writes only to /uploads; ffmpeg and ffprobe write to pipes.
+    volumes:
+      - bootstrap:/bootstrap:ro
+      # MediaMTX's recordings: sizes and seekable playback.
+      - recordings:/recordings:ro
+      # Recordings uploaded from the Android app.
+      - uploads:/uploads
+      # rdeststream.apk (and changelog.json) offered for download, if present.
+      - ${APK_DIR:-./apk}:/apk:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/api/v1/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  certsync:
+    image: ghcr.io/rdestio/rdeststream-server:${RDESTSTREAM_VERSION:?set RDESTSTREAM_VERSION in .env}
+    <<: *hardened
+    command: certsync
+    mem_limit: 128m
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: unless-stopped
+    # Reads and writes files only.
+    network_mode: none
+    # Caddy's storage is readable by its owner only, and MediaMTX reads the
+    # key this writes (0600): all three run as 10002.
+    user: "10002:10002"
+    depends_on:
+      media-volumes:
+        condition: service_completed_successfully
+    environment:
+      CERTSYNC_HOST: ${RTC_DOMAIN}
+      CERTSYNC_INTERVAL: ${CERTSYNC_INTERVAL:-}
+      CERTSYNC_PENDING_INTERVAL: ${CERTSYNC_PENDING_INTERVAL:-}
+    volumes:
+      - caddy_data:/caddy-data:ro
+      - certs:/certs
+    # Healthy once the first pass wrote a certificate (Caddy's or a
+    # self-signed placeholder): MediaMTX exits when the files are missing.
+    healthcheck:
+      test: ["CMD", "test", "-s", "/certs/rtsp.crt"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  # Gives the volumes of caddy, certsync and mediamtx to the user the three
+  # run as, 10002. Docker creates a named volume root-owned, and before
+  # 2026-12 the three ran as root, so existing files are root's too; a file
+  # 10002 already owns is left alone, so later starts change nothing.
+  # Everything mounted under /v is handed over. A file it cannot hand over
+  # or a directory it cannot read (NFS with root_squash) stops the start
+  # with the step that fixes it.
+  media-volumes:
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    <<: *hardened
+    user: "0"
+    # DAC_READ_SEARCH: Caddy's directories are 0700, and once handed over
+    # they are no longer root's.
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    mem_limit: 64m
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: "no"
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        find /v -mindepth 1 \( ! -user 10002 -o ! -group 10002 \) -exec chown -h 10002:10002 {} + && exit 0
+        echo "media-volumes: could not give every file under /v to 10002:10002 (errors above)." \
+          "On NFS with root_squash, chown the files to 10002:10002 on the NFS server" \
+          "and leave the directories readable and searchable by others (impossible for Caddy's volumes);" \
+          "docs/self-hosting.md, Upgrade, Container users." >&2
+        exit 1
+    volumes:
+      - caddy_data:/v/caddy_data
+      - caddy_config:/v/caddy_config
+      - certs:/v/certs
+      - recordings:/v/recordings
+
+  mediamtx:
+    image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    <<: *no-new-privileges
+    # The owner of its volumes (media-volumes); every port is above 1024.
+    user: "10002:10002"
+    cap_drop: [ALL]
+    mem_limit: ${MEDIAMTX_MEM_LIMIT:-512m}
+    pids_limit: ${PIDS_LIMIT:-1024}
+    restart: unless-stopped
+    depends_on:
+      certsync:
+        condition: service_healthy
+      # Every publish and read is authorised by the server.
+      server:
+        condition: service_healthy
+    environment:
+      # The auth hook (deploy/mediamtx.yml), with MEDIAMTX_HOOK_SECRET as
+      # HTTP Basic password when it is set.
+      MTX_AUTHHTTPADDRESS: http://${MEDIAMTX_HOOK_SECRET:+mediamtx:${MEDIAMTX_HOOK_SECRET}@}server:8080/api/v1/mediamtx/auth
+      # ICE candidate that remote publishers and viewers must reach.
+      MTX_WEBRTCADDITIONALHOSTS: ${PUBLIC_IP:?set PUBLIC_IP in .env}
+      MTX_PATHDEFAULTS_RECORDDELETEAFTER: ${RECORDING_DELETE_AFTER:-720h}
+      # Candidates carry MediaMTX's own port, so the host port is the same.
+      MTX_WEBRTCLOCALUDPADDRESS: :${WEBRTC_ICE_PORT:-8189}
+      MTX_WEBRTCLOCALTCPADDRESS: :${WEBRTC_ICE_PORT:-8189}
+    volumes:
+      - ./deploy/mediamtx.yml:/mediamtx.yml:ro
+      - recordings:/recordings
+      # Replaced certificates are reloaded without a restart.
+      - certs:/certs:ro
+    networks:
+      default:
+        aliases:
+          # The server reads streams at rtsps://RTC_DOMAIN:8322 (the name on
+          # the certificate). Nothing on this network needs Caddy's
+          # RTC_DOMAIN site.
+          - ${RTC_DOMAIN}
+    ports:
+      # API :9997, playback :9996 and WebRTC signalling :8889 stay internal.
+      - "8322:8322"        # RTSPS
+      - "8004:8004/udp"    # SRTP (RTSPS over UDP)
+      - "8005:8005/udp"    # SRTCP
+      - "${WEBRTC_ICE_PORT:-8189}:${WEBRTC_ICE_PORT:-8189}/udp"   # WebRTC ICE
+      - "${WEBRTC_ICE_PORT:-8189}:${WEBRTC_ICE_PORT:-8189}/tcp"   # WebRTC ICE over TCP
+
+networks:
+  default:
+  idp:
+
+volumes:
+  pgdata:              # both databases (application and Zitadel): back up
+  recordings:          # back up if recordings matter
+  uploads:             # back up together with pgdata
+  caddy_data:          # back up: avoids re-issuing certificates
+  caddy_config:
+  certs:
+  bootstrap:           # bootstrap result incl. the sync PAT
+  zitadel-admin-pat:   # IAM_OWNER PAT (zitadel, bootstrap): back up
+  zitadel-login-pat:   # login UI's PAT (zitadel, zitadel-login): back up
