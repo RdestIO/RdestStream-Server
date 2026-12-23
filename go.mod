@@ -3,7 +3,7 @@ module github.com/RdestIO/RdestStream-Server
 go 1.26.10
 
 require (
-	github.com/abema/go-mp4 v1.7.4
+	github.com/abema/go-mp4 v1.8.0
 	github.com/bluenviron/mediacommon/v2 v2.10.1
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/jackc/pgx/v5 v5.13.0
@@ -11,8 +11,8 @@ require (
 	github.com/lestrrat-go/httprc/v3 v3.0.6
 	github.com/lestrrat-go/jwx/v4 v4.7.2
 	github.com/pressly/goose/v3 v3.30.2
-	github.com/yuin/goldmark v1.8.7
-	golang.org/x/crypto v0.61.0
+	github.com/yuin/goldmark v1.8.8
+	golang.org/x/crypto v0.62.0
 )
 
 require (
