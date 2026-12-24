@@ -652,7 +652,8 @@ counts and no installation ids.
   modules, both npm lockfiles, the two Dockerfiles, the compose files
   (Postgres major versions excluded), the Zitadel pin file and the actions,
   each version update once the release has been public for 7 days
-  (`cooldown`); security updates are not delayed. On 2026-12-23 the npm
+  (`cooldown`), except `playwright-core` (below); security updates are not
+  delayed. On 2026-12-23 the npm
   entries held the cooldown (vite 8.4.5 and `playwright-core` 1.66.1, under
   7 days old, were not proposed), the Go entry proposed only releases older
   than 7 days, and the docker entries did not hold it: the Zitadel v4.23.2
@@ -674,11 +675,18 @@ counts and no installation ids.
   Zitadel's security advisories. `playwright-core`
   (`scripts/e2e/package.json`) and the Playwright image of
   `scripts/e2e/Dockerfile` are configured as one multi-ecosystem group in
-  `dependabot.yml`, which GitHub documents as giving one pull request; it
-  may carry the image alone, since the docker entries did not hold the
-  cooldown on 2026-12-23. GitHub documents no version alignment within a
-  group: when the two versions differ after the pull request, the
-  end-to-end job fails and a maintainer lands both at one version.
+  `dependabot.yml`, which GitHub documents as giving one pull request. The
+  first one, on 2026-12-24, carried the image alone: the docker entry did
+  not hold its cooldown, the npm entry held it for `playwright-core`
+  1.66.1. `playwright-core` is therefore excluded from the cooldown, as the
+  options reference documents `exclude` (leaving the cooldown out would
+  apply a default of 3 days; whether that default spares an excluded
+  package is not documented and shows on the next Playwright release); a compromised release of it can be
+  proposed at once, but it runs only in the end-to-end test, is never
+  shipped, and the group pull request is merged once both halves are 7
+  days old. GitHub documents no version alignment within a group: when
+  the two versions differ after the pull request, the end-to-end job
+  fails and a maintainer lands both at one version.
   Dependabot's pull requests are exempt from the DCO check.
   `THIRD-PARTY-NOTICES.md` names components without versions, so the
   notices check passes on a version bump and fails only on one that adds

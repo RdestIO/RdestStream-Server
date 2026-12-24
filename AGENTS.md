@@ -70,7 +70,10 @@ checkout, starts `compose.yaml` with `compose.build.yaml` and
 in order and removes everything it created; a pass ends with
 `PASS in <N>s`. It needs Docker with Compose v2, a POSIX shell, curl, and
 these host ports free: 80/tcp, 443/tcp and 443/udp, 8322/tcp, 8004/udp,
-8005/udp, and `E2E_WEBRTC_ICE_PORT` (default 28189) over tcp and udp.
+8005/udp, and `E2E_WEBRTC_ICE_PORT` (default 28189) over tcp and udp. For a
+held port it prints the listening sockets (Linux, `ss`) and the containers
+publishing it, and probes one that no container publishes 6 times, 10 s
+apart, before it fails.
 `E2E_LOG_DIR` keeps the redacted service logs of a failed run;
 `E2E_MEMORY_REPORT=1` prints each container's peak memory and process count.
 Run it before you hand over a change to compose files, `deploy/`,

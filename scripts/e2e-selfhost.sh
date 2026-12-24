@@ -11,9 +11,11 @@
 # Needs Docker with Compose v2, a POSIX shell and curl; Node, Chromium and
 # openssl run in the image built from scripts/e2e. Host ports 80, 443, 8322,
 # 8004/udp, 8005/udp and E2E_WEBRTC_ICE_PORT (default 28189, tcp+udp) must be
-# free; when one is taken, projects of other runs of this script are listed
-# with the command that removes a leftover. With E2E_LOG_DIR set, a failed or interrupted
-# run writes the logs it has there, redacted.
+# free; when one is taken, the script prints what holds it (port_holder) and
+# waits for one held by something other than a container (PORT_PROBES), and
+# projects of other runs of this script are listed with the command that
+# removes a leftover. With E2E_LOG_DIR set, a failed or interrupted run
+# writes the logs it has there, redacted.
 #
 # shellcheck disable=SC2016 # '$VAR' in single quotes is expanded by the container's shell
 set -eu
@@ -495,6 +497,28 @@ leftover_hint() {
   for _p in $_left; do echo "  docker compose -p $_p down -v --remove-orphans" >&2; done
 }
 
+# port_holder PORT/PROTO: prints what holds the host port: the listening
+# sockets on it (ss, through sudo -n where that works, so that the process
+# shows; Linux only) and the containers publishing it.
+port_holder() {
+  if command -v ss > /dev/null 2>&1; then
+    case ${1#*/} in udp) _ss='ss -lunp' ;; *) _ss='ss -ltnp' ;; esac
+    if command -v sudo > /dev/null 2>&1 && sudo -n true 2> /dev/null; then _ss="sudo -n $_ss"; fi
+    $_ss "sport = :${1%/*}" 2> /dev/null | sed -n '2,$s/^/  socket: /p'
+  else
+    echo "  socket: not listed (no ss on this host)"
+  fi
+  docker ps --filter "publish=$1" --format 'container: {{.Names}} ({{.Image}}) {{.Ports}}' | sed 's/^/  /'
+}
+
+# Probes of a held host port that no container publishes, PORT_WAIT seconds
+# apart: such a listener (a process of the host) may go away by itself.
+PORT_PROBES=6
+PORT_WAIT=10
+
+# port_free PORT/PROTO: whether Docker can publish the host port.
+port_free() { docker run --rm -p "${1%/*}:$1" --entrypoint /bin/true "$IMAGE" > "$TMP/port.err" 2>&1; }
+
 # --- Preconditions -----------------------------------------------------------
 
 command -v docker > /dev/null || { echo "docker is required" >&2; exit 2; }
@@ -508,8 +532,21 @@ docker build -t "$TOOLS" "$REPO/scripts/e2e" >> "$TMP/build.log" 2>&1 || { show_
 ok "images built"
 
 for p in 80/tcp 443/tcp 443/udp 8322/tcp 8004/udp 8005/udp "$ICE_PORT/tcp" "$ICE_PORT/udp"; do
-  docker run --rm -p "${p%/*}:$p" --entrypoint /bin/true "$IMAGE" > "$TMP/port.err" 2>&1 ||
-    { show_file "$TMP/port.err"; leftover_hint; fail "host port $p is free (set E2E_WEBRTC_ICE_PORT for the ICE port; the others are fixed in compose.yaml)"; }
+  probe=1
+  until port_free "$p"; do
+    show_file "$TMP/port.err"
+    port_holder "$p" > "$TMP/port.holder"
+    echo "--- what holds host port $p" >&2
+    if [ -s "$TMP/port.holder" ]; then cat "$TMP/port.holder" >&2; fi
+    if grep -q '^  container: ' "$TMP/port.holder" || [ "$probe" -ge "$PORT_PROBES" ]; then
+      leftover_hint
+      fail "host port $p is free (probe $probe of $PORT_PROBES; set E2E_WEBRTC_ICE_PORT for the ICE port; the others are fixed in compose.yaml)"
+    fi
+    note "host port $p is held, by no container: probe $((probe + 1)) of $PORT_PROBES in $PORT_WAIT s"
+    sleep "$PORT_WAIT"
+    probe=$((probe + 1))
+  done
+  [ "$probe" = 1 ] || note "host port $p free at probe $probe of $PORT_PROBES"
 done
 ok "host ports free: 80, 443, 8322, 8004/udp, 8005/udp, $ICE_PORT"
 

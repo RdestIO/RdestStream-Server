@@ -34,7 +34,8 @@
 # the docker entries did not hold it: the Zitadel v4.23.2 pull request came
 # 22 hours after the release, the Playwright v1.66.1 image's 5.6 days after
 # its build. A maintainer merges a docker pull request once its image is 7
-# days old, sooner for a security fix.
+# days old, sooner for a security fix. playwright-core is excluded from its
+# entry's cooldown (below).
 version: 2
 
 # playwright-core (npm entry for /scripts/e2e) must equal the Playwright
@@ -48,7 +49,9 @@ version: 2
 # versions differ after the pull request, the end-to-end job fails, and a
 # maintainer lands both at one version: the newest that exists as npm
 # package and as image tag and has been public for 7 days as both (sooner
-# for a security fix).
+# for a security fix). The first group pull request (2026-12-24) carried
+# the image alone: the docker entry did not hold its cooldown, the npm
+# entry held it for playwright-core 1.66.1.
 multi-ecosystem-groups:
   playwright:
     schedule:
@@ -77,13 +80,23 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # playwright-core, in the playwright group with the image below.
+  # playwright-core, in the playwright group with the image below. It is
+  # excluded from the cooldown (the options reference: "excluded from
+  # cooldown"; whether the built-in 3-day default spares it too is not
+  # documented and unobserved until the next release), so that it is
+  # proposed with the image, whose entry does not hold the cooldown. Leaving cooldown out would not do:
+  # Dependabot then applies a default of 3 days. Any other package added
+  # here keeps the 7 days. Cost: a new playwright-core release, a
+  # compromised one too, is proposed at once; it runs only in the
+  # end-to-end test, is never shipped, and the group pull request is
+  # merged once both halves are 7 days old, as above.
   - package-ecosystem: npm
     directory: /scripts/e2e
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+      exclude: ["playwright-core"]
     patterns: ["*"]
     multi-ecosystem-group: playwright
 

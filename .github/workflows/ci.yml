@@ -91,6 +91,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # What listens on the runner before the stack needs its host ports.
+      - name: Listening sockets
+        run: sudo ss -ltnup
       - name: Self-hosted stack end to end
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
