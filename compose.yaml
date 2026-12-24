@@ -147,7 +147,7 @@ services:
   zitadel:
     # ZITADEL_VERSION (zitadel and zitadel-login) replaces the tag and the
     # digest.
-    image: ghcr.io/zitadel/zitadel:${ZITADEL_VERSION:-v4.22.1@sha256:51439038cac3dfeaf866581875ef38152538cc9068f66eed8066581f303cb228}
+    image: ghcr.io/zitadel/zitadel:${ZITADEL_VERSION:-v4.23.2@sha256:4faf6b9c782592d2292f608baa730b9f93d24bba0104d0eb77475e7f6be95323}
     <<: *no-new-privileges
     # Runs as its image's user (1000), which zitadel-volumes makes the owner
     # of the PAT volumes; needs no capability.
@@ -269,7 +269,7 @@ services:
       HAS_ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:+1}
 
   zitadel-login:
-    image: ghcr.io/zitadel/zitadel-login:${ZITADEL_VERSION:-v4.22.1@sha256:a2a4cf615afddd950d775678c3dcde034f627ffecbfe325f8c9659972703e209}
+    image: ghcr.io/zitadel/zitadel-login:${ZITADEL_VERSION:-v4.23.2@sha256:a1fb209813750e6ca03b04d204c90c854d9b41ad3faa9951895ad9dc493873bf}
     <<: *no-new-privileges
     cap_drop: [ALL]
     profiles: [zitadel]

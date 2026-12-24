@@ -5,9 +5,9 @@
 # file. It fails on every finding not listed here, and on a listed one once
 # its expired_at has passed: review it again, then move the pin or extend
 # the date. A paths entry limits an ID to those files (Go binaries, npm).
-# A new Zitadel release is to reach the maintainers as a Dependabot pull
-# request on deploy/zitadel/Dockerfile, also while its findings are listed
-# here (unverified until Dependabot's first run on GitHub).
+# A new Zitadel release reaches the maintainers as a Dependabot pull
+# request on deploy/zitadel/Dockerfile (the first came on 2026-12-23), also
+# while its findings are listed here.
 vulnerabilities:
 
   # Go standard library, x/net and klauspost/compress in Caddy, MediaMTX and Zitadel (and the same Go releases in gosu)

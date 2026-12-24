@@ -188,7 +188,7 @@ done
 ```
 
 Expected: the first two `302 https://auth.example.com/ui/…` (the login UI),
-the other three `400` without an address. Zitadel v4.22.1 compares a
+the other three `400` without an address. Zitadel v4.23.2 compares a
 custom-scheme redirect URI as an exact string.
 
 ### 5.4 Login in Chrome

@@ -189,7 +189,7 @@ exactly like the official Android app. The public integration contract (v1) is
 - Go (chi, pgx v5, goose migrations embedded in the binary)
 - Postgres 18
 - MediaMTX 1.22.1 (`authMethod: http` pointed at this server)
-- Caddy 2.11 and Zitadel v4.22 in the production stack
+- Caddy 2.11 and Zitadel v4.23 in the production stack
 - Everything runs in Docker via `docker compose`
 
 ## Quickstart

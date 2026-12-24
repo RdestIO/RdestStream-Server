@@ -192,7 +192,7 @@ plain-ingest ports only together with that overlay.
    admin unlock: unchanged
    admin second factors: skipped
    lockout policy: updated
-   login policy: skipped
+   login policy: updated
    smtp provider: skipped
    smtp password: skipped
    sync PAT: created
@@ -350,7 +350,7 @@ Optional:
 | `CERTSYNC_INTERVAL` | `1h` | time between checks of Caddy's certificate for `RTC_DOMAIN` |
 | `CERTSYNC_PENDING_INTERVAL` | `30s` (at most `CERTSYNC_INTERVAL`) | time between checks while RTSPS serves the self-signed placeholder |
 | `ACME_CA` | empty | Caddy's certificate issuer: empty = the default public CAs (Let's Encrypt, ZeroSSL), `internal` = Caddy's own CA, `acme <directory URL>` = another ACME CA, e.g. `acme https://acme-staging-v02.api.letsencrypt.org/directory`; `certsync` gives RTSPS a staging certificate only when Caddy holds no other for `RTC_DOMAIN` |
-| `ZITADEL_VERSION` | `v4.22.1` and its digest | image tag of `zitadel` and `zitadel-login`; a value set here replaces the tag and the digest ([Upgrade](#upgrade)) |
+| `ZITADEL_VERSION` | `v4.23.2` and its digest | image tag of `zitadel` and `zitadel-login`; a value set here replaces the tag and the digest ([Upgrade](#upgrade)) |
 | `ZITADEL_LOCKOUT_PASSWORD_ATTEMPTS` | `10` | consecutive wrong passwords after which the bundled Zitadel locks the account ([Operations](#operations), "Locked accounts"); `0` leaves Zitadel's setting as it is |
 | `ZITADEL_LOCKOUT_OTP_ATTEMPTS` | `5` | the same for wrong one-time codes of a second factor; `0` leaves Zitadel's setting as it is |
 | `ZITADEL_FORCE_MFA` | `false` | `true`: the bundled Zitadel asks every user, administrators and others alike, to set up and use a second factor at sign-in ([Operations](#operations), "Second factors"); `false` leaves Zitadel's setting as it is |
@@ -383,7 +383,7 @@ Safe to change after the first start:
 
 | Variable | Effect |
 |---|---|
-| `PANEL_DOMAIN` | `bootstrap` updates the redirect URIs of the panel's application and the Android app's URIs keyed on the name; Caddy obtains a certificate for the new name and stops serving the old one, so paired apps and links that use the old name stop working, and the app logs in only through the new name |
+| `PANEL_DOMAIN` | `bootstrap` updates the redirect URIs of the panel's application, the Android app's URIs keyed on the name and the login policy's default redirect URI ([E-mail](#e-mail)), whose old value the login UI can go on using for 15 minutes or longer (`docker compose restart zitadel-login` applies the new one at once); Caddy obtains a certificate for the new name and stops serving the old one, so paired apps and links that use the old name stop working, and the app logs in only through the new name |
 | `RTC_DOMAIN` | Caddy obtains a certificate for the new name; RTSPS serves the old name's certificate until then |
 | `PUBLIC_IP`, `WEBRTC_ICE_PORT`, `ACME_EMAIL`, `ACME_CA`, `APP_DOMAIN`, `APK_DIR`, `STATS_TZ`, `RATE_LIMIT_PER_MIN`, `TRUSTED_PROXIES`, `LEAD_*`, `RECORDINGS_MIN_FREE_MB`, `RETENTION_DAYS`, `CADDY_TRUSTED_PROXIES`, `RECORDING_*`, `CERTSYNC_*`, `BOOTSTRAP_TIMEOUT`, `*_MEM_LIMIT`, `PIDS_LIMIT`, `SERVER_PIDS_LIMIT`, `THUMBNAIL_MAX_CONCURRENT`, `LOG_MAX_*` | applied by the recreated services |
 | `MEDIAMTX_HOOK_SECRET` | `server` and `mediamtx` are recreated together; publishing and playback pause for the few seconds both take to start. An instance upgraded from a release without it runs with the hook open until it is set: run `gen-env` again (it appends only what is missing), then `docker compose up -d` |
@@ -548,6 +548,26 @@ With an external Zitadel, whether its login asks for the code depends on
 that instance. The panel's page after an invite-link registration says to
 sign in with the address and password, and that a code the login asks for
 comes by e-mail.
+
+A link from Zitadel's e-mails continues the sign-in that the panel or the
+app started only in the browser that asked for the mail, and within an
+hour (Zitadel v4.23.2); otherwise the login UI completes the link's step
+without that sign-in. It can then send the browser to the login policy's
+default redirect URI, which `bootstrap` sets to `https://<PANEL_DOMAIN>/`
+on every run, in the instance's default policy and in the RdestStream
+organization's own policy if it has one, replacing a value set in the
+console. In the v4.23.2 login:
+
+- a password-reset link sets the password and opens the panel
+  (`scripts/e2e-selfhost.sh` checks it in a browser without the sign-in);
+- an e-mail-verification link opened in a browser that holds no Zitadel
+  session ends on the login UI's page that confirms the verification,
+  without a link to the panel; in a browser that holds one, it opens the
+  panel (read in the login source, not run);
+- invitation and one-time-code links were not checked.
+
+A `DEFAULT_REDIRECT_URI` set on `zitadel-login` takes precedence over the
+login policy; `compose.yaml` sets none.
 
 Zitadel writes one-time codes (invitation, e-mail verification) into its
 log in "missing translation" warnings: treat the
@@ -758,8 +778,9 @@ sync user's PAT itself and revokes every other PAT of that user.
   refresh token, by Zitadel's defaults for up to 30 days without use and 90
   days in all. The login UI enforces the policy, Zitadel's API does not:
   PATs and keys of service users are not affected. Zitadel's policy cannot
-  require it of administrators only. `false` (the default) leaves the
-  policy as it is, so a policy changed in the console stays. A first
+  require it of administrators only. `false` (the default) leaves
+  `forceMfa` as it is, so MFA forced in the console stays forced; the
+  default redirect URI is set either way ([E-mail](#e-mail)). A first
   administrator who lost its second factor (authenticator app, security key
   or passkey) gets back in with its password after
 
@@ -1069,6 +1090,26 @@ guide and the [release notes](https://github.com/zitadel/zitadel/releases) of
 every version in between; this guide has no procedure of its own. After a
 Zitadel upgrade, run the token check in [docs/zitadel.md](zitadel.md)
 section 9.
+
+This version moves the default from v4.22.1 to v4.23.2, which fixes three
+high-severity advisories (GHSA-g7q4-vwjg-vxcq, GHSA-96c5-qgp8-vc5r,
+GHSA-p245-g2qx-8h8p). A `ZITADEL_VERSION` in `.env` that names an older
+release keeps both containers on it, without these fixes, until it is
+changed or removed. From v4.23.2, according to its release notes, a link
+from Zitadel's e-mails (password reset, e-mail verification, invitation,
+one-time code) opened in another browser than the one that asked for the
+mail, or after an hour, completes its step and continues to the login
+policy's default redirect URI instead of the panel or the app. `bootstrap`
+sets it to `https://<PANEL_DOMAIN>/`, also on the `up -d` of this upgrade:
+a password-reset link then opens the panel, and an e-mail-verification
+link opened in a browser without a Zitadel session ends on the login UI's
+verification success page ([E-mail](#e-mail)). A code typed in the
+sign-in window is not affected. This concerns only an installation whose
+Zitadel sends mail. Not exercised for this
+version: the upgrade of an existing v4.22.1 database (the end-to-end test
+starts a new one) and the refreshed-token half of the token check in
+section 9. Take the full [backup](#backup) first and run that check after
+`up -d`.
 
 ### Third-party images
 

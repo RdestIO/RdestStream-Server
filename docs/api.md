@@ -296,7 +296,7 @@ Issues short-lived playback credentials (TTL 5 minutes):
 
 ```json
 {
-  "whep_url": "http://203.0.113.10:8889/s-7f3a2b/whep",
+  "whep_url": "https://rtc.example.com/s-7f3a2b/whep",
   "username": "web",
   "password": "<unix expiry>.<signature>",
   "expires_at": "2026-07-22T12:39:56Z"
@@ -1503,7 +1503,7 @@ Responses:
     "name": "Desk 1",
     "path": "s-7f3a2b",
     "rtsp_url": "rtsp://s-7f3a2b:PASSWORD@stream.example.com:8554/s-7f3a2b",
-    "whip_url": "http://203.0.113.10:8889/s-7f3a2b/whip",
+    "whip_url": "https://rtc.example.com/s-7f3a2b/whip",
     "publish_username": "s-7f3a2b",
     "publish_password": "PASSWORD"
   }
@@ -2779,8 +2779,8 @@ an access log line (Debug only).
 | `ZITADEL_PAT` | PAT of the `rdeststream-sync` service user; powers the directory sync behind `GET /admin/users`/`POST /admin/users/sync` and member-name resolution (optional — empty degrades `POST /admin/users/sync` to 503 and leaves the local users cache stale, but `GET /admin/users` keeps serving whatever the cache has) |
 | `PLAYBACK_SECRET` | HMAC-SHA256 key for playback tokens (required); also derives the server's credential at MediaMTX's HTTP servers and the key that encrypts publish passwords, restream keys and invite tokens in the database (a changed value leaves those undecryptable; the server logs their number at each start) |
 | `MEDIAMTX_API_URL` | MediaMTX control API, default `http://mediamtx:9997` |
-| `PUBLIC_WHEP_BASE` | public WebRTC base URL for browser WHEP playback, default `http://localhost:8889` |
-| `WEBRTC_PUBLIC_BASE` | public WebRTC base URL for device WHIP ingest (`whip_url`); defaults to `PUBLIC_WHEP_BASE` (same MediaMTX `:8889`) |
+| `PUBLIC_WHEP_BASE` | public WebRTC base URL for browser WHEP playback (`whep_url`), default `http://localhost:8889`; `compose.yaml` sets `https://${RTC_DOMAIN}`. Release builds of the Android app refuse `http://` URLs, `whep_url` and `whip_url` included |
+| `WEBRTC_PUBLIC_BASE` | public WebRTC base URL for device WHIP ingest (`whip_url`); defaults to `PUBLIC_WHEP_BASE` (same MediaMTX `:8889`); `compose.yaml` sets `https://${RTC_DOMAIN}` |
 | `MEDIAMTX_PLAYBACK_URL` | MediaMTX playback server (recordings), default `http://mediamtx:9996` (compose-internal) |
 | `MEDIAMTX_RTSP_URL` | internal MediaMTX RTSP endpoint used by ffmpeg/ffprobe for thumbnails, stream stats and view reads (as `web` with a per-run playback token), default `rtsp://mediamtx:8554` |
 | `RECORDINGS_DIR` | MediaMTX recordings directory (read-only mount), default `/recordings`: piece files, lengths and `size_bytes` of the recordings list and the source of the seekable MP4 served by `recordings/media`; an absent dir degrades the list to one recording per `/list` entry with `null` sizes and the media endpoint to the MediaMTX proxy (no seeking) |

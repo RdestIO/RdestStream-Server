@@ -35,6 +35,15 @@ Authorization Code + PKCE.
    - **Token Settings**: **Auth Token Type** `JWT` (opaque tokens cannot be
      verified with the keys), and enable **Add user roles to the access token**.
 
+In the console (Default settings, Login behaviour and security), set
+**Default Redirect URI** to `https://stream.example.com/`, and in an
+organization with login settings of its own there as well. The login UI
+sends a user there when it holds no sign-in request for the browser, as
+after a password-reset link opened in another browser than the one that
+asked for it or after an hour (Zitadel v4.23.2,
+[E-mail](self-hosting.md#e-mail)); without one, the user stays on the
+login UI's signed-in page. `bootstrap` sets it with the bundled Zitadel.
+
 Login in the Android app (Native application `RdestStream Android`,
 `ZITADEL_APP_CLIENT_ID`): [docs/zitadel-app-login.md](zitadel-app-login.md).
 
@@ -255,9 +264,9 @@ Second factors: with the bundled Zitadel, `ZITADEL_FORCE_MFA=true` makes
 has `forceMfa` set: in the console (Default settings, Login behaviour and
 security) or with `PUT /admin/v1/policies/login`. Zitadel sets a field left
 out of that body to `false`; the body `bootstrap` sends, tested with
-v4.22.1, is the `policy` object of `GET /admin/v1/policies/login` without
+v4.23.2, is the `policy` object of `GET /admin/v1/policies/login` without
 `details`, `isDefault`, `secondFactors`, `multiFactors` and `idps`, with
-`forceMfa` changed. Second factors are added with
+`forceMfa` and `defaultRedirectUri` set. Second factors are added with
 `POST /admin/v1/policies/login/second_factors`. A user who lost its second
 factor gets back in once an administrator removes it (console, or
 `DELETE /v2/users/{id}/totp`, `/u2f/{id}`, `/otp_sms`, `/otp_email`,

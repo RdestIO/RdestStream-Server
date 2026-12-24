@@ -109,7 +109,7 @@ var firstRunLines = []string{
 	"admin unlock: unchanged",
 	"admin second factors: skipped",
 	"lockout policy: updated",
-	"login policy: skipped",
+	"login policy: updated",
 	"smtp provider: created",
 	"smtp password: skipped",
 	"sync PAT: created",
@@ -126,7 +126,7 @@ var secondRunLines = []string{
 	"admin unlock: unchanged",
 	"admin second factors: skipped",
 	"lockout policy: unchanged",
-	"login policy: skipped",
+	"login policy: unchanged",
 	"smtp provider: unchanged",
 	"smtp password: updated",
 	"sync PAT: unchanged",
@@ -147,8 +147,8 @@ func TestFirstRunCreatesEverythingOnce(t *testing.T) {
 	if n := f.count("CreateApp"); n != 2 {
 		t.Errorf("CreateApp called %d times, want 2", n)
 	}
-	if n := len(f.writes()); n != 11 || f.count("UpdateInstanceLockoutPolicy") != 1 {
-		t.Errorf("writes %v, want only the 10 creates and the lockout policy", f.writes())
+	if n := len(f.writes()); n != 12 || f.count("UpdateInstanceLockoutPolicy") != 1 || f.count("UpdateInstanceLoginPolicy") != 1 {
+		t.Errorf("writes %v, want only the 10 creates, the lockout policy and the login policy", f.writes())
 	}
 	checkResult(t, f, res)
 
@@ -209,7 +209,7 @@ func TestSecondRunWithoutSMTPReportsOnlyUnchangedOrSkipped(t *testing.T) {
 		"admin unlock: unchanged",
 		"admin second factors: skipped",
 		"lockout policy: unchanged",
-		"login policy: skipped",
+		"login policy: unchanged",
 		"smtp provider: skipped",
 		"smtp password: skipped",
 		"sync PAT: unchanged",
@@ -939,5 +939,6 @@ func TestCleanupFailureWarnsWithoutFailing(t *testing.T) {
 // SMTP, up to the PAT check.
 var secondRunCallsWithoutSMTP = []string{
 	"OrgID", "FindProjects", "FindRoles", "FindApps", "FindApps", "FindMachineUsers", "FindOrgMembers",
-	"FindHumansByEmail", "FindAuthorizations", "GetInstanceLockoutPolicy", "GetOrgLockoutPolicy", "PATOwner", "ListPATs",
+	"FindHumansByEmail", "FindAuthorizations", "GetInstanceLockoutPolicy", "GetOrgLockoutPolicy", "GetInstanceLoginPolicy", "GetOrgLoginPolicy",
+	"PATOwner", "ListPATs",
 }

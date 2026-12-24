@@ -914,7 +914,7 @@ func (f *fakeZitadel) UpdateInstanceLoginPolicy(_ context.Context, p LoginPolicy
 	if f.loginNoChanges {
 		return fmt.Errorf("HTTP 400: %w", ErrNoChanges)
 	}
-	f.instanceLogin.ForceMFA = p.ForceMFA
+	f.instanceLogin.ForceMFA, f.instanceLogin.DefaultRedirectURI = p.ForceMFA, p.DefaultRedirectURI
 	return f.leave(i)
 }
 
@@ -957,7 +957,7 @@ func (f *fakeZitadel) UpdateOrgLoginPolicy(_ context.Context, orgID string, p Lo
 	if f.loginNoChanges {
 		return fmt.Errorf("HTTP 400: %w", ErrNoChanges)
 	}
-	f.orgLogin.ForceMFA = p.ForceMFA
+	f.orgLogin.ForceMFA, f.orgLogin.DefaultRedirectURI = p.ForceMFA, p.DefaultRedirectURI
 	return f.leave(i)
 }
 

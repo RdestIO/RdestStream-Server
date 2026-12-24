@@ -161,15 +161,18 @@ const SecondFactorOTP = "SECOND_FACTOR_TYPE_OTP"
 
 // LoginPolicy is the part of a Zitadel login policy that the bootstrap
 // reads: ForceMFA makes every user set up and use a second factor at
-// sign-in, SecondFactors are the second factors offered (Zitadel's
-// SECOND_FACTOR_TYPE_* names), Default is as in LockoutPolicy. raw is the
-// policy as the Client read it; an update sends it back with ForceMFA set,
-// because Zitadel replaces every field of a login policy.
+// sign-in, DefaultRedirectURI is where the login UI sends a user it holds
+// no auth request for, SecondFactors are the second factors offered
+// (Zitadel's SECOND_FACTOR_TYPE_* names), Default is as in LockoutPolicy.
+// raw is the policy as the Client read it; an update sends it back with
+// ForceMFA and DefaultRedirectURI set, because Zitadel replaces every field
+// of a login policy.
 type LoginPolicy struct {
-	ForceMFA      bool
-	SecondFactors []string
-	Default       bool
-	raw           map[string]json.RawMessage
+	ForceMFA           bool
+	DefaultRedirectURI string
+	SecondFactors      []string
+	Default            bool
+	raw                map[string]json.RawMessage
 }
 
 // AuthFactor is a second factor of a user, as Zitadel's management API
@@ -328,9 +331,9 @@ type Admin interface {
 	UnlockUser(ctx context.Context, userID string) error
 
 	GetInstanceLoginPolicy(ctx context.Context) (LoginPolicy, error)
-	// UpdateInstanceLoginPolicy sets ForceMFA in the instance's default
-	// login policy, a policy read by GetInstanceLoginPolicy, and keeps its
-	// other fields.
+	// UpdateInstanceLoginPolicy sets ForceMFA and DefaultRedirectURI in the
+	// instance's default login policy, a policy read by
+	// GetInstanceLoginPolicy, and keeps its other fields.
 	UpdateInstanceLoginPolicy(ctx context.Context, p LoginPolicy) error
 	// AddInstanceSecondFactor offers factor in the instance's default login
 	// policy.
@@ -356,13 +359,17 @@ type Admin interface {
 	RemovePasskey(ctx context.Context, userID, passkeyID string) error
 }
 
+// panelRoot is the panel's start page, where a signed-in user lands
+// (web/src/App.tsx, route "/").
+func panelRoot(panelOrigin string) string { return panelOrigin + "/" }
+
 // webAppConfig is the panel's application: code flow with PKCE, silent renew
 // through the refresh token, JWT access tokens carrying the roles. The panel
 // (web/src/auth/AuthContext.tsx) uses exactly these two URIs.
 func webAppConfig(panelOrigin string) OIDCConfig {
 	return OIDCConfig{ // #nosec G101 -- Zitadel's enum names (OIDC_TOKEN_TYPE_JWT, ...), no credential
 		RedirectURIs:             []string{panelOrigin + "/auth/callback"},
-		PostLogoutRedirectURIs:   []string{panelOrigin + "/"},
+		PostLogoutRedirectURIs:   []string{panelRoot(panelOrigin)},
 		ResponseTypes:            []string{"OIDC_RESPONSE_TYPE_CODE"},
 		GrantTypes:               []string{"OIDC_GRANT_TYPE_AUTHORIZATION_CODE", "OIDC_GRANT_TYPE_REFRESH_TOKEN"},
 		AppType:                  "OIDC_APP_TYPE_WEB",
@@ -971,23 +978,27 @@ func tightenCount(cur, want uint64) uint64 {
 	return want
 }
 
-// loginPolicy makes Zitadel ask for a second factor at every sign-in (login
-// policy forceMfa) when in.ForceMFA is set: in the instance's default
-// policy, and in the bootstrap organization's own policy if it has one. A
-// policy that offers no second factor first gets the authenticator app
-// (OTP), so users have one to set up. Zitadel's login policy cannot single
-// out administrators: it applies to every user of the instance or of the
-// organization. Unset leaves both policies alone, so MFA forced in the
-// console stays forced.
+// loginPolicy sets, in the instance's default login policy and in the
+// bootstrap organization's own policy if it has one:
+//
+//   - the default redirect URI to the panel's root (panelRoot), on every
+//     run: the login UI sends a user there when it holds no auth request,
+//     such as after a password reset whose mail link was opened in another
+//     browser or after an hour (Zitadel v4.23.2). Another value, set in the
+//     console or for an earlier PANEL_DOMAIN, is replaced;
+//   - when in.ForceMFA is set, a second factor at every sign-in (forceMfa).
+//     A policy that offers no second factor first gets the authenticator
+//     app (OTP), so users have one to set up. Zitadel's login policy cannot
+//     single out administrators: it applies to every user of the instance
+//     or of the organization. Unset leaves forceMfa as it is, so MFA forced
+//     in the console stays forced.
 func (r *runner) loginPolicy(ctx context.Context) (string, error) {
-	if !r.in.ForceMFA {
-		return Skipped, nil
-	}
+	want := panelRoot(r.in.PanelOrigin)
 	cur, err := r.a.GetInstanceLoginPolicy(ctx)
 	if err != nil {
 		return "", fmt.Errorf("instance: %w", err)
 	}
-	changed, err := forceMFA(ctx, cur, r.a.AddInstanceSecondFactor, r.a.UpdateInstanceLoginPolicy)
+	changed, err := setLoginPolicy(ctx, cur, want, r.in.ForceMFA, r.a.AddInstanceSecondFactor, r.a.UpdateInstanceLoginPolicy)
 	if err != nil {
 		return "", fmt.Errorf("instance: %w", err)
 	}
@@ -996,7 +1007,7 @@ func (r *runner) loginPolicy(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("organization: %w", err)
 	}
 	if !cur.Default {
-		orgChanged, err := forceMFA(ctx, cur,
+		orgChanged, err := setLoginPolicy(ctx, cur, want, r.in.ForceMFA,
 			func(ctx context.Context, factor string) error { return r.a.AddOrgSecondFactor(ctx, r.orgID, factor) },
 			func(ctx context.Context, p LoginPolicy) error { return r.a.UpdateOrgLoginPolicy(ctx, r.orgID, p) })
 		if err != nil {
@@ -1010,12 +1021,14 @@ func (r *runner) loginPolicy(ctx context.Context) (string, error) {
 	return Unchanged, nil
 }
 
-// forceMFA offers OTP in cur when it offers no second factor, then forces
-// MFA in it, and reports whether either changed anything.
-func forceMFA(ctx context.Context, cur LoginPolicy,
+// setLoginPolicy gives cur the default redirect URI redirect and, when
+// forceMFA is set, offers OTP in it if it offers no second factor and
+// forces MFA. One update carries both fields: an update built from the same
+// read would reset the other. It reports whether anything changed.
+func setLoginPolicy(ctx context.Context, cur LoginPolicy, redirect string, forceMFA bool,
 	addFactor func(context.Context, string) error, update func(context.Context, LoginPolicy) error) (bool, error) {
 	changed := false
-	if len(cur.SecondFactors) == 0 {
+	if forceMFA && len(cur.SecondFactors) == 0 {
 		switch err := addFactor(ctx, SecondFactorOTP); {
 		case err == nil:
 			changed = true
@@ -1023,14 +1036,15 @@ func forceMFA(ctx context.Context, cur LoginPolicy,
 			return false, fmt.Errorf("offer the second factor %s: %w", SecondFactorOTP, err)
 		}
 	}
-	if !cur.ForceMFA {
-		next := cur
-		next.ForceMFA = true
+	next := cur
+	next.DefaultRedirectURI = redirect
+	next.ForceMFA = cur.ForceMFA || forceMFA
+	if next.DefaultRedirectURI != cur.DefaultRedirectURI || next.ForceMFA != cur.ForceMFA {
 		switch err := update(ctx, next); {
 		case err == nil:
 			changed = true
 		case !errors.Is(err, ErrNoChanges):
-			return false, fmt.Errorf("force MFA: %w", err)
+			return false, fmt.Errorf("update: %w", err)
 		}
 	}
 	return changed, nil

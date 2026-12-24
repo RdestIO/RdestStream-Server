@@ -81,7 +81,7 @@ a vulnerability: [SECURITY.md](../SECURITY.md).
   post-logout URIs are `…:/auth/logout`. The app computes the key from the
   address it logs in to and takes a code only on it, so the Zitadel of
   another deployment, which does not hold this server's key, cannot
-  complete a login started for this server (OAuth mix-up). Zitadel v4.22.1
+  complete a login started for this server (OAuth mix-up). Zitadel v4.23.2
   matches these URIs as exact strings: `scripts/e2e-selfhost.sh` checks that
   it refuses the bare `:/auth`, another host's key and extensions of the
   key. Development mode stays off, so Zitadel accepts no redirect URI
@@ -104,6 +104,20 @@ a vulnerability: [SECURITY.md](../SECURITY.md).
   app never takes a login return on it. It replaces the keys of an earlier
   panel host (Zitadel keeps the list when an update sends an empty one),
   and `bootstrap` says so in a warning on every run.
+- The login policy's default redirect URI, where Zitadel's login UI sends a
+  user it holds no sign-in request for (from v4.23.2 also after a mail link
+  opened in another browser or after an hour), is `https://<PANEL_DOMAIN>/`:
+  `bootstrap` sets it on every run in the instance's default policy and in
+  the RdestStream organization's own policy, if any, and replaces a value
+  set in the console; the policy's other fields keep their values
+  (`scripts/e2e-selfhost.sh` checks the instance's whole policy after the
+  first run and after runs over values an operator set; the
+  organization's own policy goes through the same update). It is built from
+  `PANEL_DOMAIN` alone, like the panel's redirect URIs, never from a
+  request. Zitadel v4.23.2 accepts an `http` or `https` default only with
+  a host, and the login UI follows it only with a scheme it does not block
+  (`javascript:`, `data:`, `file:` and the like). A `DEFAULT_REDIRECT_URI`
+  on `zitadel-login` would take precedence; `compose.yaml` sets none.
 - Revocation before a token expires: every request with a Zitadel token
   reads the caller's row of the local users table (one primary-key lookup
   per request) and gets `401 account_blocked` when the row is blocked or
@@ -339,8 +353,8 @@ a vulnerability: [SECURITY.md](../SECURITY.md).
   API does not enforce it: PATs and service users' keys are not affected,
   and neither is a sign-in made before the change while the panel or the
   app renews it with its refresh token (Zitadel's defaults: 30 days without
-  use, 90 days in all). Unset or `false`, `bootstrap` leaves the login
-  policy as it is. A first administrator who lost its second factor gets
+  use, 90 days in all). Unset or `false`, `bootstrap` leaves `forceMfa` as
+  it is. A first administrator who lost its second factor gets
   back in with its password after
   `docker compose run --rm -e BOOTSTRAP_RESET_ADMIN_MFA=true bootstrap`,
   which removes every second factor and passkey of that account.
@@ -638,24 +652,32 @@ counts and no installation ids.
   modules, both npm lockfiles, the two Dockerfiles, the compose files
   (Postgres major versions excluded), the Zitadel pin file and the actions,
   each version update once the release has been public for 7 days
-  (`cooldown`); security updates are not delayed. It does not see the
-  images run with `docker run` in workflows and scripts;
-  those are moved by hand. compose.yaml's Zitadel tags sit inside
+  (`cooldown`); security updates are not delayed. On 2026-12-23 the npm
+  entries held the cooldown (vite 8.4.5 and `playwright-core` 1.66.1, under
+  7 days old, were not proposed), the Go entry proposed only releases older
+  than 7 days, and the docker entries did not hold it: the Zitadel v4.23.2
+  pull request came 22 hours after the release, the Playwright image's 5.6
+  days after its build. A maintainer merges a docker pull request once its
+  image is 7 days old, sooner for a security fix. Dependabot does not see
+  the images run with `docker run` in workflows and scripts; those are
+  moved by hand. compose.yaml's Zitadel tags sit inside
   `${ZITADEL_VERSION:-…}`, where Dependabot may not find them, so
   `deploy/zitadel/Dockerfile` repeats them as `FROM` lines, and
   `scripts/compose-check.sh` fails while the two differ, while they name two
   releases, or while `.env.example` or `docs/self-hosting.md` names another
-  one: a new Zitadel release is to arrive as a pull request whose checks
-  fail until a maintainer copies its tag and digest into `compose.yaml` and
-  its tag into those two files (whether
-  Dependabot reads `ghcr.io` there shows at its first run on GitHub). That
-  pull request is the only automated sign of a Zitadel release, also while
-  `.trivyignore.yaml` lists Zitadel's findings; whether a release fixes a
-  security issue is read in its release notes and Zitadel's security
-  advisories. Its pull requests are
-  exempt from the DCO check; the notices check fails on them until a
-  maintainer pushes a regenerated `THIRD-PARTY-NOTICES.md`, which makes
-  someone read a changed licence. After that push Dependabot no longer
+  one: a new Zitadel release arrives as a pull request whose checks fail
+  until a maintainer copies its tag and digest into `compose.yaml` and its
+  tag into those two files (the first such pull request, for v4.23.2, came
+  on 2026-12-23). That pull request is the only automated sign of a Zitadel
+  release, also while `.trivyignore.yaml` lists Zitadel's findings; whether
+  a release fixes a security issue is read in its release notes and
+  Zitadel's security advisories. `playwright-core`
+  (`scripts/e2e/package.json`) and the Playwright image of
+  `scripts/e2e/Dockerfile` arrive as two pull requests, each failing the
+  end-to-end job alone: a maintainer lands both together at one version.
+  Dependabot's pull requests are exempt from the DCO check; the notices
+  check fails on them until a maintainer pushes a regenerated
+  `THIRD-PARTY-NOTICES.md`, which makes someone read a changed licence. After that push Dependabot no longer
   rebases the pull request: a conflict is resolved by hand, or the comment
   `@dependabot recreate` rebuilds the pull request without that commit,
   which is then pushed again.
@@ -707,12 +729,14 @@ fix:
   busybox applet. These entries have no paths and so cover every image;
   their reasons hold for each (no process uses OpenSSL's QUIC, none runs
   wget or httpd, the shells run fixed scripts).
-- MediaMTX 1.22.1 and Zitadel v4.22.1: the same Go `net/http` and `x/net`
-  findings (Zitadel also CVE-2026-78661, CVE-2026-116591); both are reached
-  through Caddy, so these may be reachable.
-- Zitadel login v4.22.1: node-tar (CVE-2026-140118 to CVE-2026-140252) only
-  in npm's own copy (`/usr/local/lib/node_modules/npm`), which the login
-  server does not run; busybox CVE-2026-124747 (wget), not run.
+- MediaMTX 1.22.1 and Zitadel v4.23.2 (Zitadel rescanned 2026-12-23): the
+  same Go `net/http` and `x/net` findings (Zitadel also CVE-2026-78661,
+  CVE-2026-116591); both are reached through Caddy, so these may be
+  reachable.
+- Zitadel login v4.23.2 (rescanned 2026-12-23): node-tar (CVE-2026-140118 to
+  CVE-2026-140252) only in npm's own copy
+  (`/usr/local/lib/node_modules/npm`), which the login server does not run;
+  busybox CVE-2026-124747 (wget), not run.
 - Postgres 18.7: Go 1.24.6 in `gosu` (CVE-2025-68121 CRITICAL and 30
   HIGH), not executed: only the image's entrypoint calls it, as root;
   `postgres` and `preflight` start as `postgres`, and the root one-shots

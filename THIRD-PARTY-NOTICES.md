@@ -88,7 +88,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### github.com/abema/go-mp4 v1.7.4
+### github.com/abema/go-mp4 v1.8.0
 
 License: MIT (`LICENSE`)
 
@@ -606,7 +606,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### github.com/yuin/goldmark v1.8.7
+### github.com/yuin/goldmark v1.8.8
 
 License: MIT (`LICENSE`)
 
@@ -660,7 +660,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### golang.org/x/crypto v0.61.0
+### golang.org/x/crypto v0.62.0
 
 License: BSD-3-Clause (`LICENSE`)
 
@@ -1286,7 +1286,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### @fontsource/inter 5.3.1
+### @fontsource/inter 5.3.2
 
 License: OFL-1.1
 
@@ -1522,8 +1522,8 @@ Not distributed by this project; pulled by Docker Compose from their publishers.
 |---|---|---|
 | `bluenviron/mediamtx:1.22.1` | MIT | https://github.com/bluenviron/mediamtx/blob/v1.22.1/LICENSE |
 | `caddy:2.11.9-alpine` | Apache-2.0 | https://github.com/caddyserver/caddy/blob/v2.11.9/LICENSE |
-| `ghcr.io/zitadel/zitadel-login:v4.22.1` | MIT | https://github.com/zitadel/zitadel/blob/v4.22.1/apps/login/LICENSE |
-| `ghcr.io/zitadel/zitadel:v4.22.1` | AGPL-3.0-only | https://github.com/zitadel/zitadel/blob/v4.22.1/LICENSING.md |
+| `ghcr.io/zitadel/zitadel-login:v4.23.2` | MIT | https://github.com/zitadel/zitadel/blob/v4.23.2/apps/login/LICENSE |
+| `ghcr.io/zitadel/zitadel:v4.23.2` | AGPL-3.0-only | https://github.com/zitadel/zitadel/blob/v4.23.2/LICENSING.md |
 | `postgres:18.7-alpine` | PostgreSQL | https://github.com/postgres/postgres/blob/REL_18_7/COPYRIGHT |
 
 ## Licence label of the image

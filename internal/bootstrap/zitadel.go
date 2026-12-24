@@ -1084,7 +1084,8 @@ func (c *Client) getLoginPolicy(ctx context.Context, path, orgID string) (LoginP
 		return LoginPolicy{}, missing(http.MethodGet, path, "policy")
 	}
 	p := LoginPolicy{raw: out.Policy}
-	for name, dst := range map[string]any{"forceMfa": &p.ForceMFA, "isDefault": &p.Default, "secondFactors": &p.SecondFactors} {
+	for name, dst := range map[string]any{"forceMfa": &p.ForceMFA, "defaultRedirectUri": &p.DefaultRedirectURI,
+		"isDefault": &p.Default, "secondFactors": &p.SecondFactors} {
 		if v, ok := out.Policy[name]; ok {
 			if err := json.Unmarshal(v, dst); err != nil {
 				return LoginPolicy{}, fmt.Errorf("%s %s: policy.%s: %w", http.MethodGet, path, name, err)
@@ -1095,19 +1096,25 @@ func (c *Client) getLoginPolicy(ctx context.Context, path, orgID string) (LoginP
 }
 
 // updateLoginPolicy sends p as it was read, without the read-only fields,
-// with forceMfa set to p.ForceMFA: Zitadel resets every field an update
-// omits. A policy that was not read is refused.
+// with forceMfa and defaultRedirectUri set to p.ForceMFA and
+// p.DefaultRedirectURI: Zitadel resets every field an update omits. A
+// policy that was not read is refused.
 func (c *Client) updateLoginPolicy(ctx context.Context, path, orgID string, p LoginPolicy) error {
 	if p.raw == nil {
 		return fmt.Errorf("%s %s: the login policy to update was not read from Zitadel", http.MethodPut, path)
 	}
-	body := make(map[string]json.RawMessage, len(p.raw)+1)
+	body := make(map[string]json.RawMessage, len(p.raw)+2)
 	for k, v := range p.raw {
 		if !slices.Contains(loginPolicyReadOnly, k) {
 			body[k] = v
 		}
 	}
 	body["forceMfa"] = json.RawMessage(strconv.FormatBool(p.ForceMFA))
+	redirect, err := json.Marshal(p.DefaultRedirectURI)
+	if err != nil {
+		return err
+	}
+	body["defaultRedirectUri"] = redirect
 	return c.callOrg(ctx, http.MethodPut, path, orgID, body, nil)
 }
 

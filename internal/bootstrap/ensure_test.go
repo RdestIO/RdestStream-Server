@@ -25,8 +25,12 @@ func TestEnsureWebAppUpdatesRedirectsWhenDomainChanges(t *testing.T) {
 	if !slices.Contains(lines, "app RdestStream Web: updated") || !slices.Contains(lines, "app RdestStream Android: updated") {
 		t.Fatalf("lines %q; want both apps updated", lines)
 	}
-	if w := f.writes(); !slices.Equal(w, []string{"UpdateApp", "UpdateApp"}) {
-		t.Fatalf("writes %v, want two UpdateApp", w)
+	// The login policy's default redirect URI moves with the panel.
+	if w := f.writes(); !slices.Equal(w, []string{"UpdateApp", "UpdateApp", "UpdateInstanceLoginPolicy"}) {
+		t.Fatalf("writes %v, want two UpdateApp and one UpdateInstanceLoginPolicy", w)
+	}
+	if got := f.instanceLogin.DefaultRedirectURI; got != "https://panel2.example.test/" {
+		t.Fatalf("default redirect URI %q, want https://panel2.example.test/", got)
 	}
 	if got, want := f.app(second.ProjectID, NativeAppName).OIDC.RedirectURIs, []string{
 		"pl.rdest.screenstream.dev:/auth/callback/panel2.example.test",
@@ -401,7 +405,7 @@ func TestCorrectsDriftedObjects(t *testing.T) {
 		"admin unlock: unchanged",
 		"admin second factors: skipped",
 		"lockout policy: unchanged",
-		"login policy: skipped",
+		"login policy: unchanged",
 		"smtp provider: skipped",
 		"smtp password: skipped",
 		"sync PAT: unchanged",

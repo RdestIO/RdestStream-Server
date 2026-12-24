@@ -27,17 +27,24 @@ func forceMFAInputs() Inputs {
 	return in
 }
 
-// Without ZITADEL_FORCE_MFA the step reads and writes nothing, so a policy
-// set in the console stays as it is.
-func TestLoginPolicyLeftAloneByDefault(t *testing.T) {
-	f := newFake()
-	_, lines := mustRun(t, f, testInputs())
-	if got := stepLine(lines, "login policy"); got != Skipped {
-		t.Fatalf("login policy: %q, want %q", got, Skipped)
-	}
-	for _, c := range f.calls {
-		if strings.Contains(c, "LoginPolicy") || strings.Contains(c, "SecondFactor") {
-			t.Fatalf("call %s, want no login policy call", c)
+// Without ZITADEL_FORCE_MFA the step writes only the default redirect URI
+// (redirect_test.go): it offers no second factor, and forceMfa stays as it
+// is in each policy, so MFA forced in the console stays forced.
+func TestLoginPolicyMFALeftAloneByDefault(t *testing.T) {
+	for _, forced := range []bool{false, true} {
+		f := newFake()
+		f.instanceLogin.ForceMFA = forced
+		f.instanceLogin.SecondFactors = nil
+		f.orgLogin = &LoginPolicy{ForceMFA: forced}
+		mustRun(t, f, testInputs())
+		if f.instanceLogin.ForceMFA != forced || f.orgLogin.ForceMFA != forced {
+			t.Fatalf("forceMfa %v (instance) and %v (organization), want %v as it was", f.instanceLogin.ForceMFA, f.orgLogin.ForceMFA, forced)
+		}
+		if len(f.instanceLogin.SecondFactors) != 0 || len(f.orgLogin.SecondFactors) != 0 {
+			t.Fatalf("second factors %v (instance) and %v (organization), want none offered", f.instanceLogin.SecondFactors, f.orgLogin.SecondFactors)
+		}
+		if w := loginWrites(f); !slices.Equal(w, []string{"UpdateInstanceLoginPolicy", "UpdateOrgLoginPolicy"}) {
+			t.Fatalf("forceMfa %v: login writes %v, want one update of each policy", forced, w)
 		}
 	}
 }
@@ -106,12 +113,12 @@ func TestLoginPolicyOfTheOrganization(t *testing.T) {
 	}
 }
 
-// Policies that already force MFA and offer a second factor stay as they
-// are.
+// Policies that already force MFA, offer a second factor and redirect to
+// the panel stay as they are.
 func TestLoginPolicyAlreadyForcedIsUnchanged(t *testing.T) {
 	f := newFake()
-	f.instanceLogin.ForceMFA = true
-	f.orgLogin = &LoginPolicy{ForceMFA: true, SecondFactors: []string{"SECOND_FACTOR_TYPE_U2F"}}
+	f.instanceLogin.ForceMFA, f.instanceLogin.DefaultRedirectURI = true, testPanel+"/"
+	f.orgLogin = &LoginPolicy{ForceMFA: true, SecondFactors: []string{"SECOND_FACTOR_TYPE_U2F"}, DefaultRedirectURI: testPanel + "/"}
 	_, lines := mustRun(t, f, forceMFAInputs())
 	if got := stepLine(lines, "login policy"); got != Unchanged {
 		t.Fatalf("login policy: %q, want %q", got, Unchanged)
@@ -164,13 +171,15 @@ const loginPolicyAnswer = `{"policy":{"details":{"sequence":"19","creationDate":
 	"allowDomainDiscovery":true}}`
 
 // The update sends back every field of the policy as read, except the
-// read-only ones, with forceMfa set: Zitadel resets every field an update
-// omits, so the policy must not lose allowUsernamePassword and the rest.
+// read-only ones, with forceMfa and defaultRedirectUri set: Zitadel resets
+// every field an update omits, so the policy must not lose
+// allowUsernamePassword and the rest.
 func TestLoginPolicyUpdateKeepsTheOtherFields(t *testing.T) {
 	ctx := context.Background()
 	const want = `{"allowUsernamePassword":true,"allowExternalIdp":true,"passwordlessType":"PASSWORDLESS_TYPE_ALLOWED",
 		"passwordCheckLifetime":"864000s","externalLoginCheckLifetime":"864000s","mfaInitSkipLifetime":"2592000s",
-		"secondFactorCheckLifetime":"64800s","multiFactorCheckLifetime":"43200s","allowDomainDiscovery":true,"forceMfa":true}`
+		"secondFactorCheckLifetime":"64800s","multiFactorCheckLifetime":"43200s","allowDomainDiscovery":true,"forceMfa":true,
+		"defaultRedirectUri":"https://panel.example.test/"}`
 	for _, tc := range []struct {
 		name, path, org string
 		get             func(c *Client) (LoginPolicy, error)
@@ -193,7 +202,7 @@ func TestLoginPolicyUpdateKeepsTheOtherFields(t *testing.T) {
 			if p.ForceMFA || !p.Default || !slices.Equal(p.SecondFactors, defaultSecondFactors()) {
 				t.Fatalf("read %+v, want MFA not forced, default, OTP and U2F", p)
 			}
-			p.ForceMFA = true
+			p.ForceMFA, p.DefaultRedirectURI = true, "https://panel.example.test/"
 			if err := tc.update(c, p); err != nil {
 				t.Fatal(err)
 			}

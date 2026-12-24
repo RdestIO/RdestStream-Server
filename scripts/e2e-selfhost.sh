@@ -248,6 +248,85 @@ bootstrap_run() {
   docker inspect -f '{{.State.ExitCode}}' "$_id"
 }
 
+# login_redirect: the default redirect URI of the instance's login policy,
+# then the one of the login settings Zitadel gives for the users of the
+# RdestStream organization ($ORG_ID), which the login UI reads:
+# "<instance> <users>", "none" for an empty one.
+login_redirect() {
+  [ "$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")" = 200 ] || return 1
+  _inst=$(json 'o.policy.defaultRedirectUri || "none"') || return 1
+  [ "$(api "$ZADMIN" GET "https://$AUTH/v2/settings/login?ctx.orgId=$ORG_ID")" = 200 ] || return 1
+  _users=$(json 'o.settings.defaultRedirectUri || "none"') || return 1
+  echo "$_inst $_users"
+}
+
+# redirect_is URI WHEN: fails unless both of login_redirect are URI.
+redirect_is() {
+  _got=$(login_redirect) && [ "$_got" = "$1 $1" ] ||
+    fail "$2: the login policy's default redirect URI is $1, also in the login settings of the organization's users (got ${_got:-unreadable})" bootstrap zitadel
+}
+
+# The fields of a login policy answer that an update does not take, as in
+# internal/bootstrap/zitadel.go (loginPolicyReadOnly).
+POLICY_RO='["details", "isDefault", "secondFactors", "multiFactors", "idps"]'
+# Zitadel's answers leave out a field that holds its zero value (proto-JSON:
+# false, "", a zero duration "0s", an empty list), where an update body can
+# name it: POLICY_NORM, a JavaScript function, drops those fields and
+# details, and sorts the keys, so that two policies compare as strings.
+POLICY_NORM='(p) => JSON.stringify(Object.fromEntries(Object.entries(p).filter(([k, v]) => k !== "details" && v !== false && v !== "" && v !== "0s" && v !== null && !(Array.isArray(v) && v.length === 0)).sort(([a], [b]) => (a < b ? -1 : 1))))'
+
+# update_body FILE [CHANGES]: the update body for the login policy answer
+# in FILE (without the fields an update does not take), with the fields of
+# the JavaScript object CHANGES set.
+update_body() {
+  json "JSON.stringify(Object.assign(Object.fromEntries(Object.entries(o.policy).filter(([k]) => !$POLICY_RO.includes(k))), ${2:-"{}"}))" "$1"
+}
+
+# policy_norm FILE [CHANGES]: the login policy of FILE (an answer's policy,
+# or an update body) with CHANGES set, normalised by POLICY_NORM.
+policy_norm() { json "($POLICY_NORM)(Object.assign({}, o.policy || o, ${2:-"{}"}))" "$1"; }
+
+# update_norm FILE: policy_norm without the fields an update does not take.
+update_norm() { json "($POLICY_NORM)(Object.fromEntries(Object.entries(o.policy || o).filter(([k]) => !$POLICY_RO.includes(k))))" "$1"; }
+
+# settled CMD...: runs CMD until it succeeds, up to 10 times a second
+# apart. GET /admin/v1/policies/login reads a projection that can trail an
+# update just made (Zitadel v4.23.2's DefaultLoginPolicy triggers none).
+settled() {
+  _settle=1
+  until "$@"; do
+    [ "$_settle" -lt 10 ] || return 1
+    _settle=$((_settle + 1))
+    sleep 1
+  done
+}
+
+# policy_equals FILE [CHANGES]: the instance's login policy, read now and
+# normalised, is that of FILE with CHANGES; $_got and $_want hold both.
+policy_equals() {
+  [ "$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")" = 200 ] &&
+    _got=$(policy_norm "$TMP/body") && _want=$(policy_norm "$1" "${2:-"{}"}") && [ "$_got" = "$_want" ]
+}
+
+# update_held FILE: the instance's login policy, read now, holds the update
+# body in FILE (both by update_norm); $_got and $_want hold both.
+update_held() {
+  [ "$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")" = 200 ] &&
+    _got=$(update_norm "$TMP/body") && _want=$(update_norm "$1") && [ "$_got" = "$_want" ]
+}
+
+# login_changes SKIP: for each change event of the instance's login policy
+# after the first SKIP, oldest first, the fields it names, sorted and
+# comma-separated, the events separated by ";" ("none" without one).
+# Zitadel's change event names exactly the fields an update changed
+# (internal/command/instance_policy_login_model.go, NewChangedEvent).
+login_changes() {
+  [ "$(api "$ZADMIN" POST "https://$AUTH/admin/v1/events/_search" -H 'Content-Type: application/json' \
+    -d '{"limit":1000,"asc":true,"event_types":["instance.policy.login.changed"]}')" = 200 ] &&
+    json "(o.events || []).slice($1).map((e) => Object.keys(e.payload || {}).sort().join(',')).join(';') || 'none'"
+}
+login_change_count() { login_changes 0 > /dev/null && json '(o.events || []).length'; }
+
 show_bootstrap() { show_file "$TMP/bootstrap.out"; show_file "$TMP/bootstrap.err"; }
 
 # bootstrap_lines WORDS: bootstrap's stderr is empty; its stdout is at least
@@ -507,6 +586,27 @@ st=$(api - GET "https://$AUTH/.well-known/openid-configuration" \
   fail "with a forged Forwarded and X-Zitadel-Forwarded, the discovery document still answers 200 with issuer https://$AUTH (got $st)" caddy zitadel
 ok "discovery document served on the auth domain, issuer https://$AUTH, also with forged Forwarded and X-Zitadel-Forwarded"
 
+# The login policy's default redirect URI, where the login UI sends a user
+# it holds no auth request for: bootstrap sets the panel's root in the
+# instance's policy, which the organization follows, and keeps the policy's
+# other fields.
+st=$(api "$ZADMIN" GET "https://$AUTH/management/v1/orgs/me")
+ORG_ID=$(json 'o.org.id') && [ "$st" = 200 ] && [ -n "$ORG_ID" ] || fail "the ID of Zitadel's organization readable (got $st)" zitadel
+grep -qx 'login policy: updated' "$TMP/bootstrap.first" || fail "the first bootstrap reports 'login policy: updated'" bootstrap
+st=$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")
+if [ "$st" != 200 ] || [ "$(json 'o.policy.allowUsernamePassword === true && o.policy.forceMfa !== true && (o.policy.secondFactors || []).length > 0')" != true ]; then
+  fail "the instance's login policy still allows passwords, offers second factors and forces none (got $st)" zitadel
+fi
+redirect_is "https://$PANEL/" "after the first bootstrap"
+# Zitadel creates the instance's login policy at its first start, which
+# the first bootstrap follows within the same up -d; the policy as created
+# is therefore compared through Zitadel's change events: the first
+# bootstrap's update is the only one, and it changed defaultRedirectUri
+# alone.
+_got=$(login_changes 0) && [ "$_got" = defaultRedirectURI ] ||
+  fail "after the first bootstrap, the login policy's only change event names defaultRedirectURI alone, every other field as Zitadel created it (got ${_got:-unreadable})" bootstrap zitadel
+ok "first bootstrap: login policy updated, its default redirect URI https://$PANEL/ (instance, and the login settings of the organization's users), its only change event names that field alone"
+
 # Registration: the pages that would offer a form, next to pages that do.
 # The texts are the login's English ones, asked for with Accept-Language.
 for check in "/ui/login/register:Registration is not allowed:0" "/ui/v2/login/register:Registration disabled:0" \
@@ -575,15 +675,17 @@ ok "upgrade from the bare :/auth: bootstrap replaces it on the Android app's cli
 # then refuses the former key. A second run changes nothing, and a run with
 # the stack's PANEL_DOMAIN restores the keys.
 ipv6_warning="bootstrap: warning: app RdestStream Android: PANEL_DOMAIN is an IPv6 address, which the app's login redirect URI cannot carry; the app cannot log in to this server, and the application's only redirect URI is pl.rdest.screenstream:/auth/unused, on which the app accepts no login"
-# ipv6_bootstrap ANDROID WEB: a bootstrap run with PANEL_DOMAIN=[2001:db8::1]
-# reports the Android app ANDROID and the web app WEB, writes the one
-# warning, and leaves the placeholder alone on the Android app's client.
+# ipv6_bootstrap RESULT: a bootstrap run with PANEL_DOMAIN=[2001:db8::1]
+# reports the Android app, the web app and the login policy RESULT, writes
+# the one warning, leaves the placeholder alone on the Android app's client
+# and https://[2001:db8::1]/ as the default redirect URI.
 ipv6_bootstrap() {
   dc run --rm --no-deps -T -e 'PANEL_DOMAIN=[2001:db8::1]' bootstrap > "$TMP/bootstrap.out" 2> "$TMP/bootstrap.err" ||
     { show_bootstrap; fail "bootstrap with PANEL_DOMAIN=[2001:db8::1] exits 0"; }
-  if ! grep -qx "app RdestStream Android: $1" "$TMP/bootstrap.out" || ! grep -qx "app RdestStream Web: $2" "$TMP/bootstrap.out"; then
+  if ! grep -qx "app RdestStream Android: $1" "$TMP/bootstrap.out" || ! grep -qx "app RdestStream Web: $1" "$TMP/bootstrap.out" ||
+    ! grep -qx "login policy: $1" "$TMP/bootstrap.out"; then
     show_bootstrap
-    fail "bootstrap with PANEL_DOMAIN=[2001:db8::1] reports the Android app $1 and the web app $2"
+    fail "bootstrap with PANEL_DOMAIN=[2001:db8::1] reports the Android app, the web app and the login policy $1"
   fi
   if [ "$(grep -c '^bootstrap: ' "$TMP/bootstrap.err")" != 1 ] || ! grep -qxF "$ipv6_warning" "$TMP/bootstrap.err"; then
     show_bootstrap
@@ -591,20 +693,22 @@ ipv6_bootstrap() {
   fi
   _got=$(native_app_config) && [ "$_got" = "$(native_app_want pl.rdest.screenstream:/auth/unused)" ] ||
     fail "with PANEL_DOMAIN=[2001:db8::1] the Android app's client holds only pl.rdest.screenstream:/auth/unused (got $_got)" bootstrap zitadel
+  redirect_is "https://[2001:db8::1]/" "with PANEL_DOMAIN=[2001:db8::1]"
 }
-ipv6_bootstrap updated updated
+ipv6_bootstrap updated
 why=$(refused_redirect "pl.rdest.screenstream:/auth/callback/$PANEL") ||
   fail "with PANEL_DOMAIN=[2001:db8::1] Zitadel refuses the Android app's client with $PANEL's former key (got $why)" zitadel
-ipv6_bootstrap unchanged unchanged
+ipv6_bootstrap unchanged
 dc run --rm --no-deps -T bootstrap > "$TMP/bootstrap.out" 2> "$TMP/bootstrap.err" || { show_bootstrap; fail "bootstrap with PANEL_DOMAIN=$PANEL again exits 0"; }
 if ! grep -qx 'app RdestStream Android: updated' "$TMP/bootstrap.out" || ! grep -qx 'app RdestStream Web: updated' "$TMP/bootstrap.out" ||
-  grep -q '^bootstrap: ' "$TMP/bootstrap.err"; then
+  ! grep -qx 'login policy: updated' "$TMP/bootstrap.out" || grep -q '^bootstrap: ' "$TMP/bootstrap.err"; then
   show_bootstrap
-  fail "bootstrap with PANEL_DOMAIN=$PANEL again: both apps updated, no warning"
+  fail "bootstrap with PANEL_DOMAIN=$PANEL again: both apps and the login policy updated, no warning"
 fi
 _got=$(native_app_config) && [ "$_got" = "$(native_app_keyed "$PANEL")" ] || fail "a run with PANEL_DOMAIN=$PANEL restores the Android app's keyed URIs (got $_got)" bootstrap zitadel
+redirect_is "https://$PANEL/" "after a run with PANEL_DOMAIN=$PANEL again"
 note "IPv6 panel: ${ipv6_warning#bootstrap: }"
-ok "PANEL_DOMAIN=[2001:db8::1]: bootstrap replaces the Android app's keyed URIs with only pl.rdest.screenstream:/auth/unused and warns once, after which $PANEL's key is refused; a second run changes nothing; a run with $PANEL restores the keys"
+ok "PANEL_DOMAIN=[2001:db8::1]: bootstrap replaces the Android app's keyed URIs with only pl.rdest.screenstream:/auth/unused and warns once, after which $PANEL's key is refused, and sets the default redirect URI https://[2001:db8::1]/; a second run changes nothing; a run with $PANEL restores the keys and https://$PANEL/"
 
 # --- Stream, pairing, publishing ---------------------------------------------
 
@@ -960,11 +1064,13 @@ cmp -s "$TMP/running.before" "$TMP/running.after" || { show_file "$TMP/up.log"; 
 code=$(bootstrap_run) || fail "bootstrap container and its log readable" bootstrap
 [ "$code" = 0 ] || { show_bootstrap; fail "second bootstrap exits 0 (exit $code)"; }
 bootstrap_lines 'unchanged|skipped' || fail "second bootstrap: every line unchanged or skipped, nothing on stderr"
+grep -qx 'login policy: unchanged' "$TMP/bootstrap.out" || { show_bootstrap; fail "second bootstrap reports 'login policy: unchanged'"; }
+redirect_is "https://$PANEL/" "after the second up -d"
 sed 's/: [a-z]*$//' "$TMP/bootstrap.first" > "$TMP/steps.first"
 sed 's/: [a-z]*$//' "$TMP/bootstrap.out" > "$TMP/steps.second"
 cmp -s "$TMP/steps.first" "$TMP/steps.second" || fail "second bootstrap prints the same steps as the first" bootstrap
 [ "$(bootstrap_sha)" = "$sha_before" ] || fail "bootstrap file byte-identical after the second run" bootstrap
-ok "second up -d: no container recreated or restarted (except the one-shots), bootstrap exit 0 with $(wc -l < "$TMP/bootstrap.out" | tr -d ' ') lines all unchanged/skipped and stderr empty, bootstrap file sha256 identical"
+ok "second up -d: no container recreated or restarted (except the one-shots), bootstrap exit 0 with $(wc -l < "$TMP/bootstrap.out" | tr -d ' ') lines all unchanged/skipped and stderr empty (login policy unchanged, default redirect URI https://$PANEL/), bootstrap file sha256 identical"
 
 # --- Login protection ----------------------------------------------------------
 
@@ -1107,11 +1213,10 @@ dc run --rm -T -e ZITADEL_FORCE_MFA=true bootstrap > "$TMP/mfa.out" 2> "$TMP/mfa
   { show_file "$TMP/mfa.out"; show_file "$TMP/mfa.err"; fail "second bootstrap with ZITADEL_FORCE_MFA=true exits 0" bootstrap; }
 grep -qx 'login policy: unchanged' "$TMP/mfa.out" || { show_file "$TMP/mfa.out"; fail "second bootstrap with ZITADEL_FORCE_MFA=true reports 'login policy: unchanged'"; }
 st=$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")
-if [ "$st" != 200 ] || [ "$(json 'o.policy.forceMfa === true && o.policy.allowUsernamePassword === true && (o.policy.secondFactors || []).length > 0')" != true ]; then
-  fail "Zitadel's login policy forces MFA, offers a second factor and still allows passwords (got $st)" zitadel
+if [ "$st" != 200 ] || [ "$(json "o.policy.forceMfa === true && o.policy.allowUsernamePassword === true && (o.policy.secondFactors || []).length > 0 && o.policy.defaultRedirectUri === 'https://$PANEL/'")" != true ]; then
+  fail "Zitadel's login policy forces MFA, offers a second factor, still allows passwords and keeps the default redirect URI https://$PANEL/ (got $st)" zitadel
 fi
-json 'JSON.stringify(Object.assign(Object.fromEntries(Object.entries(o.policy).filter(([k]) => !["details", "isDefault", "secondFactors", "multiFactors", "idps"].includes(k))), { forceMfa: false }))' > "$TMP/policy.json" ||
-  fail "login policy readable" zitadel
+update_body "$TMP/body" '{ forceMfa: false }' > "$TMP/policy.json" || fail "login policy readable" zitadel
 restart_login
 if hosted_user; then fail "with MFA forced, the hosted login does not complete without a second factor"; fi
 mfa_page=$(sed -n 's/.*no step for page \(\/[a-z0-9/_-]*\).*/\1/p' "$TMP/hosted.err" | head -n 1)
@@ -1124,7 +1229,79 @@ st=$(api "$ZADMIN" PUT "https://$AUTH/admin/v1/policies/login" -H 'Content-Type:
 # The same login completes once forceMfa is off again: the stop was the policy.
 restart_login
 hosted_user || { show_file "$TMP/hosted.err"; fail "with forceMfa off again, the same hosted login completes" zitadel-login; }
-ok "ZITADEL_FORCE_MFA=true: bootstrap forced MFA (updated, then unchanged), passwords still allowed; the hosted login stopped the user at $mfa_page after the password, and completed once forceMfa was off again"
+ok "ZITADEL_FORCE_MFA=true: bootstrap forced MFA (updated, then unchanged), passwords and the default redirect URI kept; the hosted login stopped the user at $mfa_page after the password, and completed once forceMfa was off again"
+
+# The whole login policy: bootstrap's update sends the policy back as read,
+# so the fields it does not manage keep what an operator set. Through
+# Zitadel's API, as the console would, the operator turns on each such
+# field that Zitadel creates as false, turns two that are on off, and
+# changes the lifetimes and the default redirect URI (the first
+# bootstrap's check covers the fields as created). Bootstrap then runs
+# without and with ZITADEL_FORCE_MFA, then without it again over the
+# operator's forceMfa: true: after each run the whole policy equals the
+# operator's except the one field bootstrap sets, and the run's one change
+# event names that field alone. Then the policy is put back and the login
+# UI restarted.
+OPERATOR_POLICY="{ allowRegister: true, allowExternalIdp: false, forceMfaLocalOnly: true, hidePasswordReset: true,
+  ignoreUnknownUsernames: true, allowDomainDiscovery: false, disableLoginWithEmail: true, disableLoginWithPhone: true,
+  passwordCheckLifetime: '432000s', externalLoginCheckLifetime: '432000s',
+  mfaInitSkipLifetime: '0s', secondFactorCheckLifetime: '32400s', multiFactorCheckLifetime: '21600s',
+  defaultRedirectUri: 'https://portal.example.test/start' }"
+# whole_policy WHEN RESULT CHANGES FIELD [ENV]: a bootstrap run (with the
+# environment variable ENV) reports the login policy RESULT; its change
+# event names FIELD alone, and the whole policy is the operator's
+# ($TMP/policy.changed.json) with CHANGES.
+whole_policy() {
+  _n=$(login_change_count) || fail "$1: the login policy's change events readable" zitadel
+  if [ -n "${5:-}" ]; then
+    dc run --rm --no-deps -T -e "$5" bootstrap > "$TMP/bootstrap.out" 2> "$TMP/bootstrap.err" || { show_bootstrap; fail "$1: bootstrap exits 0"; }
+  else
+    dc run --rm --no-deps -T bootstrap > "$TMP/bootstrap.out" 2> "$TMP/bootstrap.err" || { show_bootstrap; fail "$1: bootstrap exits 0"; }
+  fi
+  grep -qx "login policy: $2" "$TMP/bootstrap.out" || { show_bootstrap; fail "$1: bootstrap reports 'login policy: $2'"; }
+  settled policy_equals "$TMP/policy.changed.json" "$3" ||
+    fail "$1: the whole login policy is the operator's with $3
+  got:  $_got
+  want: $_want" bootstrap zitadel
+  _got=$(login_changes "$_n") && [ "$_got" = "$4" ] ||
+    fail "$1: the run's change event of the login policy names $4 alone (got ${_got:-unreadable})" bootstrap zitadel
+}
+st=$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")
+[ "$st" = 200 ] || fail "login policy readable (got $st)" zitadel
+cp "$TMP/body" "$TMP/policy.orig.json"
+update_body "$TMP/policy.orig.json" "$OPERATOR_POLICY" > "$TMP/policy.operator.json" || fail "login policy readable" zitadel
+st=$(api "$ZADMIN" PUT "https://$AUTH/admin/v1/policies/login" -H 'Content-Type: application/json' --data-binary "@$TMP/policy.operator.json")
+[ "$st" = 200 ] || { show_file "$TMP/body"; fail "Zitadel takes the operator's login policy (got $st)" zitadel; }
+settled update_held "$TMP/policy.operator.json" ||
+  fail "Zitadel holds the operator's login policy as sent
+  got:  $_got
+  want: $_want" zitadel
+cp "$TMP/body" "$TMP/policy.changed.json"
+whole_policy "bootstrap over the operator's login policy" updated "{ defaultRedirectUri: 'https://$PANEL/' }" defaultRedirectURI
+whole_policy "bootstrap with ZITADEL_FORCE_MFA=true over the operator's login policy" updated \
+  "{ defaultRedirectUri: 'https://$PANEL/', forceMfa: true }" forceMFA ZITADEL_FORCE_MFA=true
+# forceMfa: true from the operator, with the other default redirect URI
+# again: bootstrap without ZITADEL_FORCE_MFA replaces only the URI.
+st=$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")
+[ "$st" = 200 ] || fail "login policy readable (got $st)" zitadel
+update_body "$TMP/body" "{ defaultRedirectUri: 'https://portal.example.test/start' }" > "$TMP/policy.json" ||
+  fail "login policy readable" zitadel
+st=$(api "$ZADMIN" PUT "https://$AUTH/admin/v1/policies/login" -H 'Content-Type: application/json' --data-binary "@$TMP/policy.json")
+[ "$st" = 200 ] || { show_file "$TMP/body"; fail "Zitadel takes the operator's login policy with forceMfa: true (got $st)" zitadel; }
+settled policy_equals "$TMP/policy.changed.json" "{ forceMfa: true }" ||
+  fail "Zitadel holds the operator's login policy with forceMfa: true
+  got:  $_got
+  want: $_want" zitadel
+whole_policy "bootstrap without ZITADEL_FORCE_MFA over the operator's forceMfa: true" updated \
+  "{ defaultRedirectUri: 'https://$PANEL/', forceMfa: true }" defaultRedirectURI
+update_body "$TMP/policy.orig.json" > "$TMP/policy.json" || fail "login policy readable" zitadel
+st=$(api "$ZADMIN" PUT "https://$AUTH/admin/v1/policies/login" -H 'Content-Type: application/json' --data-binary "@$TMP/policy.json")
+[ "$st" = 200 ] || fail "the login policy is put back (got $st)" zitadel
+settled policy_equals "$TMP/policy.orig.json" || fail "the login policy is as before the operator's change
+  got:  $_got
+  want: $_want" zitadel
+restart_login
+ok "whole login policy: an operator's values in 13 fields bootstrap does not manage (lifetimes, one of them 0s, registration, password reset, unknown user names, domain discovery, external IdPs, MFA for local users only, e-mail and phone login) and another default redirect URI; bootstrap replaced only the redirect URI (updated, one change event naming defaultRedirectURI), with ZITADEL_FORCE_MFA=true only forceMfa (forceMFA), and without it over the operator's forceMfa: true again only the redirect URI, forceMfa kept; the policy is then put back"
 
 # BOOTSTRAP_RESET_ADMIN_MFA: the first admin registers an authenticator app
 # and a security key (with a virtual authenticator, scripts/e2e/webauthn.mjs):
@@ -1215,6 +1392,8 @@ code=$(bootstrap_run) || fail "bootstrap container and its log readable" bootstr
 bootstrap_lines 'created|updated|unchanged|skipped' || fail "bootstrap after the domain change prints the step, file and cleanup lines, nothing on stderr"
 grep -qx 'app RdestStream Web: updated' "$TMP/bootstrap.out" || { show_bootstrap; fail "bootstrap reports 'app RdestStream Web: updated'"; }
 grep -qx 'app RdestStream Android: updated' "$TMP/bootstrap.out" || { show_bootstrap; fail "bootstrap reports 'app RdestStream Android: updated'"; }
+grep -qx 'login policy: updated' "$TMP/bootstrap.out" || { show_bootstrap; fail "bootstrap reports 'login policy: updated'"; }
+redirect_is "https://$PANEL2/" "after PANEL_DOMAIN=$PANEL2"
 i=0
 until [ "$(api - GET "https://$PANEL2/api/v1/healthz")" = 200 ]; do
   i=$((i + 1))
@@ -1234,7 +1413,62 @@ st=$(api "$(bearer_rc admin2 "$ADMIN2_ACCESS_TOKEN")" GET "https://$PANEL2/api/v
 if [ "$st" != 200 ] || [ "$(json 'o.is_admin')" != true ]; then
   fail "GET https://$PANEL2/api/v1/me reports is_admin:true (got $st)" server caddy
 fi
-ok "PANEL_DOMAIN=$PANEL2: bootstrap updated both apps, old redirects refused (the Android app's keyed on $PANEL included), the Android app's client holds exactly $PANEL2's keys, admin login and /api/v1/me work on $PANEL2"
+ok "PANEL_DOMAIN=$PANEL2: bootstrap updated both apps and the default redirect URI (https://$PANEL2/), old redirects refused (the Android app's keyed on $PANEL included), the Android app's client holds exactly $PANEL2's keys, admin login and /api/v1/me work on $PANEL2"
+
+# --- Default redirect URI ------------------------------------------------------
+
+# A password-reset link opened in a browser that holds no auth request for
+# it (scripts/e2e/reset-link.mjs): the login UI sets the password, then
+# sends the browser to the login policy's default redirect URI, or, without
+# one, to its own signed-in page. The code comes from Zitadel's API
+# (returnCode) instead of a mail, in the link the login mails, without a
+# requestId. First without a default redirect URI, as before this
+# bootstrap, then after a bootstrap run, which sets it again. The login UI
+# caches the login settings, so it is restarted after each change.
+# reset_link PREFIX: the user's password reset through a new link to a new
+# password; where the browser landed is in $TMP/reset-link.out.
+reset_link() {
+  [ "$(api "$ZADMIN" POST "https://$AUTH/v2/users/$USER_SUB/password_reset" -H 'Content-Type: application/json' -d '{"returnCode":{}}')" = 200 ] ||
+    { show_file "$TMP/body"; return 1; }
+  _code=$(json 'o.verificationCode') && [ -n "$_code" ] || return 1
+  secret "$_code"
+  USER_NEW_PASSWORD=$(pw "$1")
+  secret "$USER_NEW_PASSWORD"
+  # shellcheck disable=SC2046 # caddy_net prints two words
+  set -- $(caddy_net)
+  E2E_LINK="https://$AUTH/ui/v2/login/password/set?code=$_code&userId=$USER_SUB&organization=$ORG_ID" \
+    E2E_NEW_PASSWORD=$USER_NEW_PASSWORD docker run --rm \
+    --network "$1" --add-host "$AUTH:$2" -v "$TMP/ca:/ca:ro" -e NODE_EXTRA_CA_CERTS=/ca/root.crt \
+    -e E2E_LINK -e E2E_NEW_PASSWORD -e E2E_PANEL="https://$PANEL2/" \
+    "$TOOLS" node reset-link.mjs > "$TMP/reset-link.out" 2> "$TMP/reset-link.err"
+  _st=$?
+  driver_secrets "$TMP/reset-link.out"
+  return "$_st"
+}
+landed() { sed -n 's/^landed //p' "$TMP/reset-link.out"; }
+st=$(api "$ZADMIN" GET "https://$AUTH/admin/v1/policies/login")
+[ "$st" = 200 ] || fail "login policy readable (got $st)" zitadel
+update_body "$TMP/body" "{ defaultRedirectUri: '' }" > "$TMP/policy.json" || fail "login policy readable" zitadel
+st=$(api "$ZADMIN" PUT "https://$AUTH/admin/v1/policies/login" -H 'Content-Type: application/json' --data-binary "@$TMP/policy.json")
+[ "$st" = 200 ] || fail "the login policy's default redirect URI is removed through Zitadel's API (got $st)" zitadel
+redirect_is none "after its removal through Zitadel's API"
+restart_login
+reset_link ResetA || { show_file "$TMP/reset-link.err"; fail "a reset link sets the password without a default redirect URI" zitadel-login zitadel; }
+[ "$(landed)" = /signedin ] ||
+  { show_file "$TMP/reset-link.err"; fail "without a default redirect URI, the reset link ends on the login UI's /signedin (landed $(landed))" zitadel-login; }
+note "$(redact < "$TMP/reset-link.err")"
+dc run --rm --no-deps -T bootstrap > "$TMP/bootstrap.out" 2> "$TMP/bootstrap.err" || { show_bootstrap; fail "bootstrap after the removal exits 0"; }
+if ! grep -qx 'login policy: updated' "$TMP/bootstrap.out" || grep -q '^bootstrap: ' "$TMP/bootstrap.err"; then
+  show_bootstrap
+  fail "bootstrap after the removal reports 'login policy: updated', without a warning"
+fi
+redirect_is "https://$PANEL2/" "after bootstrap over the removal"
+restart_login
+reset_link ResetB || { show_file "$TMP/reset-link.err"; fail "a reset link sets the password with the default redirect URI" zitadel-login zitadel; }
+[ "$(landed)" = "https://$PANEL2/" ] ||
+  { show_file "$TMP/reset-link.err"; fail "with the default redirect URI, the reset link ends on https://$PANEL2/ (landed $(landed))" zitadel-login; }
+note "$(redact < "$TMP/reset-link.err")"
+ok "password-reset link in a browser without its auth request: with no default redirect URI it ends on the login UI's /signedin; bootstrap then sets https://$PANEL2/ (updated), and the next link ends on https://$PANEL2/"
 
 # --- Rate limit per client behind Caddy ----------------------------------------
 
