@@ -302,8 +302,8 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Reporting a vulnerability:
 ## License
 
 Apache License 2.0: [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party
-components, their versions and licences, and where the source of the
-image's packages is published:
+components and their licences, and where the source of the image's
+packages is published:
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The logo files are under
 the Apache License too; it grants no rights to the names "Rdest" and
 "RdestStream" or the Rdest logo as trademarks:

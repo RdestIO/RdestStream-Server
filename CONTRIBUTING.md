@@ -27,13 +27,19 @@ A pull request needs:
 - tests for the change, and every CI command passing;
 - updated documentation (`README.md`, `docs/`) when behaviour, the API,
   configuration or operation changes;
-- a regenerated `THIRD-PARTY-NOTICES.md` when its inputs change: the Go or
-  npm dependencies (`go.mod`, `web/package-lock.json`), the base images, the
-  `apk add` line or the licence label in the `Dockerfile`, the image name or
-  platforms in `.github/workflows/release-image.yml`, or the images in the
-  compose files: run `sh scripts/third-party-notices.sh`; CI runs it with
-  `--check`. A new licence among the image's Alpine packages needs its text
-  in `licenses/` and an entry in `scripts/image-licenses.sh`;
+- a regenerated `THIRD-PARTY-NOTICES.md` (`sh scripts/third-party-notices.sh`;
+  CI runs it with `--check`) when a Go module, an npm package in the
+  panel's build or a compose image is added or removed; when a licence or
+  licence text changes (for a compose image, its licence file at the new
+  tag); when a Go file that names a `LICENSE.<name>` next to it is added
+  or removed or its first line changes; when a component shipped in two
+  versions is bumped; or when the runtime image's name, the `apk add` line
+  or the licence label in the `Dockerfile`, or the image name or
+  platforms in `.github/workflows/release-image.yml` change. The file
+  names components without versions: any other version bump needs no
+  regeneration unless the new version's licence text differs, which
+  `--check` reports. A new licence among the image's Alpine packages needs
+  its text in `licenses/` and an entry in `scripts/image-licenses.sh`;
 - no secrets: no tokens, passwords, PATs, keys or `.env` files, not even in
   tests or examples, and no host names or addresses of real deployments;
 - a `Signed-off-by:` line on every commit (below).

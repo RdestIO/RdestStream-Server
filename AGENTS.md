@@ -93,7 +93,12 @@ sign-in.
   read from `.env`; `docs/security.md` for a security property; `README.md`
   when one of its statements changes.
 - `THIRD-PARTY-NOTICES.md` is regenerated (`sh scripts/third-party-notices.sh`)
-  when one of its inputs changes; CONTRIBUTING.md lists them.
+  when a component is added or removed, a licence or licence text changes,
+  a component shipped in two versions is bumped, or the runtime image's
+  name, the `apk add` line, the licence label, or the release image's name
+  or platforms change (CONTRIBUTING.md lists every case); it names
+  components without versions, so another version bump leaves it as it is
+  unless `--check` reports a difference.
 - Schema changes are a new file in `internal/store/migrations`, numbered one
   above the highest number present (gaps in the sequence are not free
   numbers), with `-- +goose Up` and `-- +goose Down` sections like the

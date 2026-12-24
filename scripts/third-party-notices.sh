@@ -1,11 +1,14 @@
 #!/bin/sh
 # Generates THIRD-PARTY-NOTICES.md: the third-party code compiled into the
-# server binary and bundled into the web panel, with versions and licences,
-# what the runtime image adds and where its package list and source are, and
-# the images the compose stack pulls. Everything runs in Docker, from the
-# images the Dockerfile names; the host needs a POSIX shell, Docker and
-# network access to the Go module proxy, the npm registry and
-# raw.githubusercontent.com.
+# server binary and bundled into the web panel, with licences, what the
+# runtime image adds and where its package list and source are, and the
+# images the compose stack pulls. Components are named without versions,
+# so that a version bump alone leaves the file unchanged unless a licence
+# or its text changes; one that ships in two versions keeps them, so that
+# the two entries can be told apart.
+# Everything runs in Docker, from the images the Dockerfile names; the host
+# needs a POSIX shell, Docker and network access to the Go module proxy,
+# the npm registry and raw.githubusercontent.com.
 #
 #   sh scripts/third-party-notices.sh           rewrite THIRD-PARTY-NOTICES.md
 #   sh scripts/third-party-notices.sh --check   exit 1 when the committed file
@@ -42,12 +45,15 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$REPO/THIRD-PARTY-NOTICES.md
 
 # Inputs taken from the Dockerfile and the release workflow. Images are
-# run by their full reference (tag and digest); the text names the tag
-# only, so that a digest bump alone leaves this file unchanged.
+# run by their full reference (tag and digest); the text names them
+# without either.
 stage_image() { sed -n "s/^FROM \(--platform=[^ ]* \)\{0,1\}\([^ ]*\) AS $1\$/\2/p" "$REPO/Dockerfile"; }
 NODE_IMAGE=$(stage_image webbuild)
 GO_IMAGE=$(stage_image build)
 RUNTIME_IMAGE=$(sed -n 's/^FROM \([^ ]*\)$/\1/p' "$REPO/Dockerfile" | tail -n 1)
+# The runtime image's name, without tag and digest.
+RUNTIME_NAME=${RUNTIME_IMAGE%@*}
+case ${RUNTIME_NAME##*:} in */*) ;; *) RUNTIME_NAME=${RUNTIME_NAME%:*} ;; esac
 # "apk add --no-cache <packages>", preceded by "apk upgrade --no-cache &&"
 # when the Dockerfile upgrades the base image's packages first.
 APK_COMMAND=$(sed -n 's/^RUN \(\(apk upgrade --no-cache && \)\{0,1\}apk add --no-cache [a-z0-9 ._+-]*[a-z0-9._+-]\) *&&.*/\1/p' "$REPO/Dockerfile")
@@ -125,7 +131,6 @@ while IFS='|' read -r mod version _ _ lic _; do
 done < /tmp/mapped
 
 goroot=$(go env GOROOT)
-goversion=$(go env GOVERSION)
 if ! { grep -q 'Redistribution and use in source and binary forms' "$goroot/LICENSE" &&
   grep -q 'Neither the name of Google' "$goroot/LICENSE"; }; then die "Go: $goroot/LICENSE is not the expected BSD-3-Clause text"; fi
 
@@ -156,17 +161,20 @@ awk -F'|' -v m="$main" 'index($1, m "/") == 1' /tmp/rows | LC_ALL=C sort > /tmp/
   echo
   echo "The modules of the packages that \`./cmd/server\` imports (\`go list -deps\`, without tests) for $(echo "$PLATFORMS" | sed 's/ / and /g'), and the Go standard library. Licences identified by go-licenses ($GO_LICENSES) from each module's licence file."
   echo
-  echo "### Go standard library ($goversion)"
+  echo "### Go standard library"
   echo
   echo 'License: BSD-3-Clause'
   echo
   fence "$goroot/LICENSE"
+  # A module in two versions keeps its version in both headings, so that
+  # the two can be told apart.
+  cut -d'|' -f1,2 /tmp/mapped | sort -u | cut -d'|' -f1 | uniq -d > /tmp/twice
   last=
   while IFS='|' read -r mod version _ _ lic path; do
-    if [ "$mod" != "$last" ]; then
-      echo "### $mod $version"
+    if [ "$mod|$version" != "$last" ]; then
+      if grep -qxF "$mod" /tmp/twice; then echo "### $mod $version"; else echo "### $mod"; fi
       echo
-      last=$mod
+      last="$mod|$version"
     fi
     echo "License: $lic (\`${path#/go/pkg/mod/*@*/}\`)"
     echo
@@ -264,9 +272,12 @@ const fence = (file) => {
   if (!text.endsWith('\n')) text += '\n';
   lines.push(f + 'text', text + f, '');
 };
+// A package in two versions keeps its version in both headings, so that
+// the two can be told apart; one installed twice at one version does not.
+const twice = new Set(pkgs.filter((p) => pkgs.some((q) => q.name === p.name && q.version !== p.version)).map((p) => p.name));
 const section = (font) => {
   for (const p of pkgs.filter((p) => p.font === font)) {
-    lines.push(`### ${p.name} ${p.version}`, '');
+    lines.push(twice.has(p.name) ? `### ${p.name} ${p.version}` : `### ${p.name}`, '');
     lines.push(`License: ${p.license}`, '');
     for (const f of p.files) {
       const file = path.join(p.root, f);
@@ -310,7 +321,7 @@ docker run --rm -v "$REPO/web:/src:ro" -e LC_ALL=C -e NPM_CONFIG_UPDATE_NOTIFIER
 {
   echo '## Programs and libraries in the runtime image'
   echo
-  echo "The runtime image is \`${RUNTIME_IMAGE%@*}\` with \`$APK_COMMAND\` (Dockerfile), built for $(echo "$PLATFORMS" | sed 's/ / and /g'). The RdestStream server in it is licensed under the Apache License 2.0 and runs \`ffmpeg\` and \`ffprobe\` as separate processes; it is a static binary and does not link any Alpine package."
+  echo "The runtime image is \`$RUNTIME_NAME\` (tag and digest in the Dockerfile) with \`$APK_COMMAND\`, built for $(echo "$PLATFORMS" | sed 's/ / and /g'). The RdestStream server in it is licensed under the Apache License 2.0 and runs \`ffmpeg\` and \`ffprobe\` as separate processes; it is a static binary and does not link any Alpine package."
   echo
   echo "Which packages, versions and licences an image contains depends on what the Alpine repositories served when it was built, so each image lists them itself: \`/licenses/alpine-packages.md\` and \`/licenses/alpine-packages.tsv\`, written during the build by \`scripts/image-licenses.sh\`, which also checks the licences and fails release builds on a finding. Released images also carry an SBOM attestation. The licence texts are in \`/licenses/texts/\`, copied from \`licenses/\` in this repository."
   echo
@@ -328,7 +339,8 @@ docker run --rm -v "$REPO/web:/src:ro" -e LC_ALL=C -e NPM_CONFIG_UPDATE_NOTIFIER
 
 # ---------------------------------------------------------------------------
 # Images pulled by the compose stack, each licence read from the upstream
-# licence file at the image's tag.
+# licence file at the image's tag. The row records the file's SHA-256, so
+# that a change of its text changes this file.
 cat > "$TMP/compose.sh" <<'EOF'
 set -eu
 die() { echo "third-party-notices: $*" >&2; exit 1; }
@@ -342,15 +354,18 @@ fetch() {
 }
 echo '## Images pulled by Docker Compose'
 echo
-echo 'Not distributed by this project; pulled by Docker Compose from their publishers. Each licence was read from the upstream licence file linked, at the version of the image tag; every image also contains the packages of its own base image under their own licences.'
+echo 'Not distributed by this project; pulled by Docker Compose from their publishers. Each licence was read from the licence file named, in the repository linked, at the version of the image tag in the compose file, whose SHA-256 the last column gives; every image also contains the packages of its own base image under their own licences.'
 echo
-echo '| Image | Licence | Licence file |'
-echo '|---|---|---|'
+echo '| Image | Licence | Licence file | SHA-256 of the licence file |'
+echo '|---|---|---|---|'
 # The ${VAR:-default} in single quotes is compose syntax, replaced by its
 # default; the digest after the tag is dropped.
 # shellcheck disable=SC2016
 sed -n 's/^ *image: *//p' /src/compose*.yaml | sed -e 's/\${[A-Z_]*:-\([^}]*\)}/\1/g' -e 's/@sha256:[0-9a-f]*$//' | grep -vF "$RELEASE_IMAGE:" | LC_ALL=C sort -u > /tmp/images
 [ -s /tmp/images ] || die "no images found in compose*.yaml"
+# An image in two tags keeps its tag in both rows, so that the two can be
+# told apart.
+sed 's/:[^:/]*$//' /tmp/images | uniq -d > /tmp/twice
 while read -r ref; do
   case $ref in *'$'*) die "compose image without a default tag: $ref" ;; esac
   repo=${ref%:*} tag=${ref##*:}
@@ -369,7 +384,10 @@ while read -r ref; do
   esac
   fetch "https://raw.githubusercontent.com/$gh/$v/$file" /tmp/upstream
   grep -qF "$phrase" /tmp/upstream || die "$ref: $file at $v no longer reads as $lic"
-  echo "| \`$ref\` | $lic | https://github.com/$gh/blob/$v/$file |"
+  sum=$(sha256sum /tmp/upstream | cut -d' ' -f1)
+  name=$repo
+  if grep -qxF "$repo" /tmp/twice; then name=$ref; fi
+  echo "| \`$name\` | $lic | \`$file\` in https://github.com/$gh | \`$sum\` |"
 done < /tmp/images
 echo
 EOF
@@ -391,7 +409,7 @@ docker run --rm -v "$REPO:/src:ro" -e LC_ALL=C -e RELEASE_IMAGE="$RELEASE_IMAGE"
 
 RdestStream Server is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). The server binary contains the third-party code below, each part under its own licence. The container image adds Alpine Linux packages; the section on the runtime image says where an image lists them and where their source is. The images the compose stack pulls from their publishers are listed too, but are not distributed by this project.
 
-This file is generated by `scripts/third-party-notices.sh` from `go.mod`, `web/package-lock.json`, the `Dockerfile`, the release workflow and the compose files. Do not edit it by hand; run the script after changing any of them. CI runs it with `--check`.
+This file is generated by `scripts/third-party-notices.sh` from `go.mod`, `web/package-lock.json`, the `Dockerfile`, the release workflow and the compose files. Do not edit it by hand. It names components without their versions (except a component shipped in two versions), so a version bump alone leaves it unchanged unless the new version's licence or licence text differs; run the script after adding or removing a component, changing a licence, or whenever its `--check`, which CI runs, reports a difference.
 
 Contents:
 

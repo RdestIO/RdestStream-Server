@@ -673,11 +673,19 @@ counts and no installation ids.
   a release fixes a security issue is read in its release notes and
   Zitadel's security advisories. `playwright-core`
   (`scripts/e2e/package.json`) and the Playwright image of
-  `scripts/e2e/Dockerfile` arrive as two pull requests, each failing the
-  end-to-end job alone: a maintainer lands both together at one version.
-  Dependabot's pull requests are exempt from the DCO check; the notices
-  check fails on them until a maintainer pushes a regenerated
-  `THIRD-PARTY-NOTICES.md`, which makes someone read a changed licence. After that push Dependabot no longer
+  `scripts/e2e/Dockerfile` are configured as one multi-ecosystem group in
+  `dependabot.yml`, which GitHub documents as giving one pull request; it
+  may carry the image alone, since the docker entries did not hold the
+  cooldown on 2026-12-23. GitHub documents no version alignment within a
+  group: when the two versions differ after the pull request, the
+  end-to-end job fails and a maintainer lands both at one version.
+  Dependabot's pull requests are exempt from the DCO check.
+  `THIRD-PARTY-NOTICES.md` names components without versions, so the
+  notices check passes on a version bump and fails only on one that adds
+  or removes a component, changes a licence or licence text (for a
+  compose image, the SHA-256 of its licence file at the new tag) or bumps
+  a component shipped in two versions, until a maintainer pushes a
+  regenerated file, which makes someone read the change. After that push Dependabot no longer
   rebases the pull request: a conflict is resolved by hand, or the comment
   `@dependabot recreate` rebuilds the pull request without that commit,
   which is then pushed again.
