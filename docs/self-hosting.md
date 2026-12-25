@@ -109,8 +109,9 @@ plain-ingest ports only together with that overlay.
    instance at the first start; see [Changing settings](#changing-settings)
    before changing them later.
 
-   No server image is published yet. Add this line, so that Compose builds
-   the image from the checkout (`compose.build.yaml`):
+   No server image is published yet; the first release will change this
+   step and the next. Add this line, so that Compose builds the image from
+   the checkout (`compose.build.yaml`):
 
    ```ini
    COMPOSE_FILE=compose.yaml:compose.build.yaml

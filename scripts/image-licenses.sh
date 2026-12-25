@@ -6,7 +6,11 @@
 #   - that every licence has its text in DEST (DEST/texts/ holds the files
 #     of licenses/ in the repository), or is one whose text is the
 #     package's own copyright notice;
-#   - ffmpeg's own licence statement (ffmpeg -L) and its libraries.
+#   - ffmpeg's own licence statement (ffmpeg -L) and its libraries;
+#   - that every notice kept in the repository (DEST/texts/notices/<origin>/)
+#     names, in its first line, the version of <origin> the image has.
+# The last column of the TSV, the licence texts, tells
+# scripts/image-sources.sh which packages need their own notice.
 # Where apk's licence string is known to be wrong for the files in the
 # image, APK_CORRECTED below gives the licence used instead.
 #
@@ -208,6 +212,25 @@ while IFS='|' read -r name version lic origin commit repo; do
   printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$name" "$version" "$lic" "$origin" "$commit" "$repo" "${cell:--}" "$files" >> "$tmp/rows"
 done < "$tmp/pkgs"
 
+# The first line of every file in licenses/notices/<origin>/ names the
+# version of the package it was taken from ("... of <origin> <version>:").
+# Another version in the image may have other notices: the files are made
+# again from it. Alpine publishes new package versions without a change to
+# this repository, so the build checks this before anything is pushed;
+# scripts/image-sources.sh repeats the check.
+for f in "$dest"/texts/notices/*/*; do
+  [ -f "$f" ] || continue
+  o=${f%/*} o=${o##*/} n=licenses/notices/$o/${f##*/}
+  v=$(awk -v o="$o" 'NR == 1 { i = index($0, " of " o " "); if (i) { s = substr($0, i + length(o) + 5); sub(/:.*/, "", s); if (s !~ /[ \t]/) print s } exit }' "$f")
+  if [ -z "$v" ]; then
+    finding "$n does not name, in its first line, the version of $o it was taken from (\"... of $o <version>:\")"
+    continue
+  fi
+  got=$(awk -F'|' -v o="$o" '$4 == o { v = $2; sub(/-r[0-9]+$/, "", v); print v }' "$tmp/pkgs" | LC_ALL=C sort -u | paste -sd ' ' -)
+  [ -z "$got" ] || [ "$got" = "$v" ] ||
+    finding "$o: the image has version $got, but $n was taken from $v; make the files of licenses/notices/$o/ again from $got: licenses/README.md#another-version-of-a-package-with-kept-notices"
+done
+
 nfind=$(grep -c . "$findings" || true)
 if [ "$nfind" -eq 0 ]; then
   check="passed"
@@ -216,8 +239,8 @@ else
 fi
 
 {
-  printf '# name\tversion\tlicense (apk)\torigin\tcommit\trepository\tarch\tlicense of the files\n'
-  awk -F'|' -v arch="$arch" '{ printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5, $6, arch, $8 }' "$tmp/rows"
+  printf '# name\tversion\tlicense (apk)\torigin\tcommit\trepository\tarch\tlicense of the files\tlicense texts\n'
+  awk -F'|' -v arch="$arch" '{ printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5, $6, arch, $8, $7 }' "$tmp/rows"
 } > "$dest/alpine-packages.tsv"
 
 {
@@ -230,7 +253,7 @@ fi
   echo '## Corresponding source'
   echo
   if [ -n "$source_image" ]; then
-    echo "The corresponding source of these packages is published as the image \`$source_image\`: for every package its Alpine build recipe (APKBUILD and patches, from aports at the commit in the table) and the licence, notice and patent files found at any depth of its upstream archives; for every package whose licence requires the source to be available or is not known to be permissive, the upstream source archives the recipe references, verified against the recipe's checksums, and for the other packages the archives when they have no licence file at the top; and \`MANIFEST.tsv\`, mapping each package to its files. To copy it out (the bundle is the same for every platform):"
+    echo "The corresponding source of these packages is published as the image \`$source_image\`: for every package its Alpine build recipe (APKBUILD and patches, from aports at the commit in the table) and the upstream source archives the recipe references, verified against the recipe's checksums; for a recipe whose \`prepare()\` runs \`cargo fetch\`, every Rust crate its \`Cargo.lock\` names, checked against the lock's sha256, which includes crates that are not compiled in; the licence, notice and patent files found at any depth of those archives and crates; and \`MANIFEST.tsv\`, mapping each package to its files. To copy it out (the bundle is the same for every platform):"
     echo
     echo '```sh'
     echo "docker create --platform linux/amd64 --name sources $source_image none"
@@ -238,7 +261,7 @@ fi
     echo 'docker rm sources'
     echo '```'
   else
-    echo 'This image was not built by the release workflow of RdestStream Server, and no source bundle was published for it. A released image names its bundle here; `scripts/image-sources.sh` builds the bundle for any image.'
+    echo 'This image was not built by the release workflow of RdestStream Server, and no source bundle was published for it. A released image names its bundle here; `scripts/image-sources.sh` builds one for this image.'
   fi
   echo
   echo 'Each row links the APKBUILD the package was built from: `https://gitlab.alpinelinux.org/alpine/aports/-/raw/<commit>/<repository>/<origin>/APKBUILD`.'
@@ -246,11 +269,16 @@ fi
   echo '## Licence texts and notices'
   echo
   echo 'The licence texts are in `texts/` next to this file; Apache-2.0 is `LICENSE`. "Own notice" marks licences whose text is each package'"'"'s own copyright notice and licence wording (MIT, BSD, ISC, Zlib and similar). For "A OR B", the text of one alternative is enough.'
+  kept=$(find "$dest/texts/notices" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed 's|.*/||' | LC_ALL=C sort | paste -sd ',' - | sed 's/,/, /g')
+  if [ -n "$kept" ]; then
+    echo
+    echo "\`texts/notices/<origin>/\` holds notices copied from the source files of packages whose upstream archives contain no licence, notice or patent file: $kept."
+  fi
   echo
   if [ -n "$source_image" ]; then
-    echo 'The licence, notice and patent files of every package, found at any depth of its upstream archives (third-party code inside a package included), are in `packages/<origin>/<archive>/` next to this file. The release workflow adds them from the source bundle as the top layer of the released image.'
+    echo 'The tagged release image carries the licence, notice and patent files found at any depth of the upstream archives of every package that has such files (third-party code inside a package included) and of the crates in the source bundle, which include crates that are not compiled in, in `packages/<origin>/<archive>/` next to this file, added from the source bundle as its top layer. The untagged build it is layered on, named in the description of the source image, does not.'
   else
-    echo 'This image has no `packages/` directory next to this file: the release workflow adds the licence, notice and patent files of every package, found at any depth of its upstream archives, to released images only. For this image, `scripts/image-sources.sh` extracts the same files into `licenses/` of the bundle it builds.'
+    echo 'This image has no `packages/` directory next to this file: the release workflow adds the licence, notice and patent files found at any depth of the upstream archives of every package that has such files and of the crates in the source bundle to released images only. For this image, `scripts/image-sources.sh` extracts the same files into `licenses/` of the bundle it builds.'
   fi
   echo
   echo 'The licence column is Alpine'"'"'s package metadata, set per source package, except for the corrections below.'

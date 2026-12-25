@@ -38,8 +38,18 @@ A pull request needs:
   platforms in `.github/workflows/release-image.yml` change. The file
   names components without versions: any other version bump needs no
   regeneration unless the new version's licence text differs, which
-  `--check` reports. A new licence among the image's Alpine packages needs
-  its text in `licenses/` and an entry in `scripts/image-licenses.sh`;
+  `--check` reports. The script also fails when `release-image.yml` loses
+  a line the file describes: the strict licence gate, the existence check
+  before the first push, the licence layer built with an SBOM, or the
+  `-sources` tag. A new licence among the image's Alpine packages needs
+  its text in `licenses/` and an entry in `scripts/image-licenses.sh`; a
+  package under a licence whose text is its own notice, with no licence
+  file in its upstream archives, needs that notice in
+  `licenses/notices/<origin>/`, or the release's source bundle step fails.
+  The end-to-end test fails on any finding of `scripts/image-licenses.sh`,
+  as the release build does; one is a version of such a package other
+  than the one those files name, which Alpine can publish without a
+  change here ([licenses/README.md](licenses/README.md#another-version-of-a-package-with-kept-notices));
 - no secrets: no tokens, passwords, PATs, keys or `.env` files, not even in
   tests or examples, and no host names or addresses of real deployments;
 - a `Signed-off-by:` line on every commit (below).
@@ -48,6 +58,12 @@ Code, comments, documentation, log lines and API error messages are in
 English. The panel's strings are in `web/src/i18n/en.ts` (English, the
 default) and `web/src/i18n/pl.ts` (Polish); a new string goes into both,
 under the rules of [AGENTS.md](AGENTS.md#language).
+
+## Releases
+
+Maintainers release by pushing a `v<version>` tag, as
+[RELEASING.md](RELEASING.md) describes, with the rules for keeping each
+release's source available.
 
 ## AI-assisted contributions
 

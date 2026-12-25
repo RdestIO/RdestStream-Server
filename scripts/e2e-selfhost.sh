@@ -531,6 +531,20 @@ docker build -t "$IMAGE" "$REPO" > "$TMP/build.log" 2>&1 || { show_file "$TMP/bu
 docker build -t "$TOOLS" "$REPO/scripts/e2e" >> "$TMP/build.log" 2>&1 || { show_file "$TMP/build.log"; fail "docker build of scripts/e2e"; }
 ok "images built"
 
+# A release build passes LICENSE_GATE=strict and fails on any finding of
+# scripts/image-licenses.sh; this build only warns. The image records the
+# result, which a cached build does not print again.
+licence=$(docker run --rm --entrypoint sed "$IMAGE" -n 's/^.*Licence check: \([^.]*\)\..*$/\1/p' /licenses/alpine-packages.md 2>&1) || :
+if [ "$licence" != passed ]; then
+  if grep -q 'image-licenses: ' "$TMP/build.log"; then
+    grep 'image-licenses: ' "$TMP/build.log" | redact >&2
+  else
+    echo "the build reused a cached layer; docker build --no-cache . prints the findings" >&2
+  fi
+  fail "licence check of the image: ${licence:-no result in /licenses/alpine-packages.md}; a release build fails on it (scripts/image-licenses.sh, licenses/README.md)"
+fi
+ok "licence check of the image passed, as a release build needs"
+
 for p in 80/tcp 443/tcp 443/udp 8322/tcp 8004/udp 8005/udp "$ICE_PORT/tcp" "$ICE_PORT/udp"; do
   probe=1
   until port_free "$p"; do

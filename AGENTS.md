@@ -77,8 +77,10 @@ apart, before it fails.
 `E2E_LOG_DIR` keeps the redacted service logs of a failed run;
 `E2E_MEMORY_REPORT=1` prints each container's peak memory and process count.
 Run it before you hand over a change to compose files, `deploy/`,
-bootstrap, authentication, pairing, publishing, playback or the panel's
-sign-in.
+bootstrap, authentication, pairing, publishing, playback, the panel's
+sign-in, or the image's licence check (`licenses/`,
+`scripts/image-licenses.sh`): it fails on any finding of that check, as a
+release build does.
 
 ## Definition of done
 
@@ -258,7 +260,8 @@ data.
   every commit of a pull request (`scripts/dco-check.sh`).
 - The pull request states that an agent wrote the change.
 - An agent never pushes, tags, creates releases or publishes images. A `v*`
-  tag starts `.github/workflows/release-image.yml`.
+  tag starts `.github/workflows/release-image.yml`; the procedure is
+  [RELEASING.md](RELEASING.md).
 - An agent never changes workflow `permissions:`, `.trivyignore.yaml`,
   `scripts/go-lint-baseline.tsv` or the DCO job's bot exemption, and never
   adds a `#nosec` or `lint:ignore`, to make a gate pass, unless a human

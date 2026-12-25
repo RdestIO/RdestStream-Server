@@ -73,6 +73,18 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 
+# What the runtime image section says the release workflow does, each as
+# the line of release-image.yml it rests on (comment lines do not count):
+# the strict licence gate, the existence check before the first push, the
+# licence layer with an SBOM, and the -sources tag.
+grep -v '^[[:space:]]*#' "$REPO/.github/workflows/release-image.yml" > "$TMP/release.yml"
+# shellcheck disable=SC2016 # the workflow's own variables, matched literally
+for line in '--build-arg LICENSE_GATE=strict' 'image-tags-absent.sh --first' 'COPY . /licenses/packages/' '--tag "$IMAGE:$VERSION-sources"'; do
+  grep -qF -e "$line" "$TMP/release.yml" || die "release-image.yml: no '$line', which THIRD-PARTY-NOTICES.md describes"
+done
+awk '/^ *- name:/ { layer = 0 } /COPY \. \/licenses\/packages\// { layer = 1 } layer && /--sbom=/ { sbom = 1 } END { exit !sbom }' "$TMP/release.yml" ||
+  die "release-image.yml: the step that adds /licenses/packages/ builds without --sbom=, and THIRD-PARTY-NOTICES.md says released images carry an SBOM attestation"
+
 # ---------------------------------------------------------------------------
 # Go: modules compiled into ./cmd/server, and code incorporated into the
 # main module under its own licence file (a LICENSE.<name> next to it).
@@ -323,11 +335,11 @@ docker run --rm -v "$REPO/web:/src:ro" -e LC_ALL=C -e NPM_CONFIG_UPDATE_NOTIFIER
   echo
   echo "The runtime image is \`$RUNTIME_NAME\` (tag and digest in the Dockerfile) with \`$APK_COMMAND\`, built for $(echo "$PLATFORMS" | sed 's/ / and /g'). The RdestStream server in it is licensed under the Apache License 2.0 and runs \`ffmpeg\` and \`ffprobe\` as separate processes; it is a static binary and does not link any Alpine package."
   echo
-  echo "Which packages, versions and licences an image contains depends on what the Alpine repositories served when it was built, so each image lists them itself: \`/licenses/alpine-packages.md\` and \`/licenses/alpine-packages.tsv\`, written during the build by \`scripts/image-licenses.sh\`, which also checks the licences and fails release builds on a finding. Released images also carry an SBOM attestation. The licence texts are in \`/licenses/texts/\`, copied from \`licenses/\` in this repository."
+  echo "Which packages, versions and licences an image contains depends on what the Alpine repositories served when it was built, so each image lists them itself: \`/licenses/alpine-packages.md\` and \`/licenses/alpine-packages.tsv\`, written during the build by \`scripts/image-licenses.sh\`, which also checks the licences and fails release builds on a finding. Released images also carry an SBOM attestation. The licence texts are in \`/licenses/texts/\`, copied from \`licenses/\` in this repository; \`/licenses/texts/notices/<origin>/\` holds notices copied from the source files of packages whose upstream archives contain no licence, notice or patent file."
   echo
-  echo "Released images also carry the licence, notice and patent files of every package, found at any depth of its upstream archives, in \`/licenses/packages/<origin>/<archive>/\`: the release workflow adds them from the source bundle as the image's top layer. Images built otherwise from this repository do not have that directory; \`scripts/image-sources.sh\` extracts the same files for any image."
+  echo "Released images also carry the licence, notice and patent files found at any depth of the upstream archives of every package that has such files and of the crates in the source bundle, in \`/licenses/packages/<origin>/<archive>/\`: the release workflow adds them from the source bundle as the image's top layer. The crates are every crate the \`Cargo.lock\` of a Rust package's recipe names, a superset of the crates compiled in, dev, build and other-platform crates included. Images built otherwise from this repository do not have that directory; \`scripts/image-sources.sh\` of the same commit extracts the same files for them."
   echo
-  echo "Corresponding source: for a released image \`$RELEASE_IMAGE:<version>\`, the release workflow publishes \`$RELEASE_IMAGE:<version>-sources\`, built by \`scripts/image-sources.sh\` from that image's own package list, and never replaces a published version or its source. It holds, for every package, the Alpine build recipe (APKBUILD and patches from aports at the commit the package was built from) and the licence, notice and patent files of its upstream archives; for every package whose licence requires the source to be available or is not known to be permissive, the upstream source archives the recipe references, verified against the recipe's checksums, and for the other packages the archives when they have no licence file at the top; and \`MANIFEST.tsv\`, which maps each package, version and licence to its files. To copy it out (the bundle is the same for every platform):"
+  echo "Corresponding source: for a released image \`$RELEASE_IMAGE:<version>\`, the release workflow publishes \`$RELEASE_IMAGE:<version>-sources\`, built by \`scripts/image-sources.sh\` from that image's own package list, and never replaces a published version or its source. It holds, for every package, the Alpine build recipe (APKBUILD and patches from aports at the commit the package was built from) and the upstream source archives the recipe references, verified against the recipe's checksums; for a recipe whose \`prepare()\` runs \`cargo fetch\`, every Rust crate its \`Cargo.lock\` names, checked against the lock's sha256, which includes crates that are not compiled in; the licence, notice and patent files of those archives and crates; and \`MANIFEST.tsv\`, which maps each package, version and licence to its files. To copy it out (the bundle is the same for every platform):"
   echo
   echo '```sh'
   echo "docker create --platform linux/amd64 --name sources $RELEASE_IMAGE:<version>-sources none"

@@ -40,6 +40,7 @@ jobs:
             *-sources) echo "tag $GITHUB_REF_NAME collides with the source image of ${version%-sources}"; exit 1 ;;
           esac
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
       # arm64 is built under QEMU emulation.
       - name: Builder
         run: |
@@ -66,6 +67,7 @@ jobs:
       # LICENSE_GATE=strict fails the build on a licence finding of
       # scripts/image-licenses.sh; SOURCE_IMAGE is named in /licenses.
       - name: Build and push by digest
+        id: build
         run: >-
           docker buildx build --platform "$PLATFORMS"
           --provenance=mode=max
@@ -84,13 +86,17 @@ jobs:
           echo "BASE_DIGEST=$digest" >> "$GITHUB_ENV"
       - name: Source bundle
         run: sh scripts/image-sources.sh "$RUNNER_TEMP/sources" "$IMAGE@$BASE_DIGEST" "$PLATFORMS"
-      # The licence, notice and patent files of every package, extracted by
+      # The licence, notice and patent files of the packages, extracted by
       # the bundle step, go into the released image as one layer on top of
-      # the digest the bundle was built from.
+      # the digest the bundle was built from. The index annotation is the
+      # description GitHub's package page shows for a multi-platform image;
+      # set here, it is part of DIGEST, which the -sources label names.
       - name: Add the package licence files to the image
+        id: licence
         run: |
           printf 'FROM %s\nCOPY . /licenses/packages/\n' "$IMAGE@$BASE_DIGEST" > "$RUNNER_TEMP/notices.Dockerfile"
           docker buildx build --platform "$PLATFORMS" \
+            --annotation "index:org.opencontainers.image.description=RdestStream Server. Corresponding source of its packages: $IMAGE:$VERSION-sources" \
             --provenance=mode=max \
             --sbom=generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430 \
             --metadata-file "$RUNNER_TEMP/final.json" \
@@ -100,6 +106,7 @@ jobs:
           [ -n "$digest" ] || { echo "no containerimage.digest in the build metadata"; exit 1; }
           echo "DIGEST=$digest" >> "$GITHUB_ENV"
       - name: Push source bundle
+        id: sources
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -122,21 +129,97 @@ jobs:
           echo "TAGGED=yes" >> "$GITHUB_ENV"
       # What a failed or cancelled run leaves in the package: digests without
       # a version tag and without published source, and possibly
-      # :<version>-sources. Deleting a package version goes through GitHub's
-      # packages REST API (in public preview for workflows) and, for a
-      # container package, needs this repository to hold the Admin role in
-      # the package's Actions access settings, which this file can neither
-      # set nor check. So the versions are listed for a maintainer to delete
-      # in the package settings before the tag is pushed again.
+      # :<version>-sources. Each of them is an index that lists a manifest
+      # per platform, and for the two images also an attestation manifest
+      # per platform; the package keeps every listed manifest as a version
+      # of its own. A push step that stops part-way may leave manifests whose
+      # digests nothing recorded; they are found by publish time, between
+      # the start of this run and the end of a 30-second pause at the start
+      # of this step. The pause lets a push the stopped step had in flight
+      # reach the registry before the window ends, and covers a difference
+      # of seconds between the runner's clock and the registry's. Every
+      # push of the run happens before that end, and after it, the
+      # concurrency group being one run at a time, no other release can
+      # push.
+      # Deleting a package version goes through GitHub's packages REST API
+      # (in public preview for workflows) and, for a container package,
+      # needs this repository to hold the Admin role in the package's
+      # Actions access settings, which this file can neither set nor check.
+      # So the versions are listed, in the job summary and in the log, for a
+      # maintainer to delete in the package settings before the next
+      # release, with one annotation pointing there: GitHub may show only
+      # the first 10 annotations of a step, and the list can be longer.
       - name: Report what a failed release left
         if: failure() || cancelled()
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          LICENCE: ${{ steps.licence.outcome }}
+          SOURCES: ${{ steps.sources.outcome }}
         run: |
-          for d in "${BASE_DIGEST:-}" "${DIGEST:-}"; do
-            [ -n "$d" ] || continue
-            echo "::error::$IMAGE@$d was pushed without a version tag and has no published source: delete this package version."
-          done
+          sleep 30
+          until=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          window="every untagged version published between ${STARTED:-the start of this run} and $until (UTC)"
+          : > "$RUNNER_TEMP/also.md"
+          : > "$RUNNER_TEMP/left.md"
+          n=0
+          # item TEXT: one version to delete; also TEXT: versions to delete by
+          # publish time. Both go to the log and the job summary.
+          item() {
+            n=$((n + 1))
+            echo "$n. $1" | tee -a "$RUNNER_TEMP/left.md"
+          }
+          also() { echo "Also delete $1" | tee -a "$RUNNER_TEMP/also.md"; }
+          # listed DIGEST: the manifests the index DIGEST lists.
+          listed() {
+            if docker buildx imagetools inspect --raw "$IMAGE@$1" > "$RUNNER_TEMP/index.json" &&
+              jq -r '.manifests[]? | .digest + " " + (.annotations["vnd.docker.reference.type"] // ((.platform.os // "") + "/" + (.platform.architecture // "")))' \
+                "$RUNNER_TEMP/index.json" > "$RUNNER_TEMP/listed"; then
+              while read -r d what; do
+                item "\`$IMAGE@$d\`: $what, listed in \`$1\`."
+              done < "$RUNNER_TEMP/listed"
+            else
+              also "$window: the manifests listed in \`$IMAGE@$1\` could not be read."
+            fi
+          }
+          if [ -n "${DIGEST:-}" ]; then
+            item "\`$IMAGE@$DIGEST\`: the image with the licence layer, without a version tag and without published source."
+            listed "$DIGEST"
+          fi
+          if [ -n "${BASE_DIGEST:-}" ]; then
+            item "\`$IMAGE@$BASE_DIGEST\`: the build, without a version tag and without published source."
+            listed "$BASE_DIGEST"
+          fi
           if [ "${SOURCES_PUSHED:-}" = yes ] && [ "${TAGGED:-}" != yes ]; then
-            echo "::error::$IMAGE:$VERSION-sources was pushed but $IMAGE:$VERSION was not: delete the -sources version before pushing the tag again."
+            item "\`$IMAGE:$VERSION-sources\`: pushed, but \`$IMAGE:$VERSION\` was not."
+            if sources=$(docker buildx imagetools inspect "$IMAGE:$VERSION-sources" | awk '$1 == "Digest:" { print $2; exit }') && [ -n "$sources" ]; then
+              listed "$sources"
+            else
+              also "$window: the digest of \`$IMAGE:$VERSION-sources\` could not be read."
+            fi
+          fi
+          stopped=
+          if [ "$BUILD" = failure ] || [ "$BUILD" = cancelled ]; then
+            stopped='Build and push by digest'
+          elif [ "$BUILD" = success ] && [ -z "${BASE_DIGEST:-}" ]; then
+            stopped='Image digest'
+          elif [ "$LICENCE" = failure ] || [ "$LICENCE" = cancelled ]; then
+            stopped='Add the package licence files to the image'
+          elif [ "$SOURCES" = failure ] || [ "$SOURCES" = cancelled ]; then
+            stopped='Push source bundle'
+          fi
+          if [ -n "$stopped" ]; then
+            also "\`$IMAGE:$VERSION-sources\` if the package has it, and $window: the step \"$stopped\" stopped before naming what it pushed."
+          fi
+          if [ "$n" -gt 0 ] || [ -s "$RUNNER_TEMP/also.md" ]; then
+            {
+              echo "## Versions this failed run left in $IMAGE"
+              echo
+              echo 'Delete them in the package settings before the next release, as RELEASING.md describes under "After a failed or cancelled run": the numbered versions in their order, each index before the manifests listed in it.'
+              echo
+              awk '{ print; print "" }' "$RUNNER_TEMP/also.md"
+              cat "$RUNNER_TEMP/left.md"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::This run left versions in the package. The job summary lists them in the order to delete them, and so does this step's log."
           fi
       - name: Log out
         if: always()
